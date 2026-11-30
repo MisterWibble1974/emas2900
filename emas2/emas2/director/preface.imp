@@ -1,0 +1,20 @@
+!TITLE The EMAS 2900 Director
+{!A PAGE=55; TOP=4; BOTTOM=6; WIDTH=73; LEVEL=1}
+{!A BEVEN=HALF.PAGENO.MID.'EMAS 2900 Director'}
+{!A BODD =HALF.MID.'EMAS 2900 Director'.RHM.PAGENO}
+!
+!
+!
+!                    A Description of the EMAS 2900 Director
+!                                  A.Gibbons and J.K.Yarwood
+!                                             Edinburgh 1983
+!
+!
+! This document is divided into 3 parts.  Chapters 1 to 3 provide a
+! general introduction.  Chapters 4 to 15 describe the programmers
+! interface to Director facilities.  The remaining chapters, 16 to 19
+! list the operator commands relevant to Director, the contents of the
+! system call table, record formats and error messages.
+!
+!
+

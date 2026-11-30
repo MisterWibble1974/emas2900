@@ -1,0 +1,19 @@
+!TITLE How to use VIEW
+!TOPIC VIEW
+
+VIEW is a command which displays pages from a structured file on
+your terminal. VIEW takes two parameters:
+
+   VIEW(filename, commands-to-VIEW)
+
+By default, you VIEW the first page of a system provided file.
+There are many ways to use VIEW but the essential commands are:
+
+   To get to the next page, press 'return'
+   To get to the previous page, type - (minus) and press 'return'
+   To exit from VIEW, type Q and press 'return'
+
+You can find out more about VIEW now by pressing 'return'.
+
+
+

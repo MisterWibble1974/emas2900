@@ -1,0 +1,8 @@
+%EXTERNALROUTINE LOADNEWMT(%STRING(255)S)
+SELECTOUTPUT(0)
+PRINTSTRING("****WARNING The command LOADNEWMT is no longer required and
+will be withdrawn in the next few days.
+")
+%END;   !OF LOADNEWMT
+%ENDOFFILE
+

@@ -1,0 +1,12 @@
+/build/
+/compiler/imp80c
+*.o
+*.d
+__pycache__/
+/emulator/build/
+/emulator/vme
+/emulator/mmu_tlb_test
+/emulator/decode_conformance
+/emulator/cpu_confidence_test
+/emulator/scu1_test
+/emulator/tests/cpu_confidence_test.img

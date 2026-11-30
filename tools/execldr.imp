@@ -1,0 +1,23 @@
+! Loader for an executive process held in a disc site (VOLUMS etc), after emas2/subsystem/ssld09s.imp.
+! Stands in for the assembler loader SSLD05Z, which is not on the tape.  Entered by the Director's
+! ENTER SUBSYSTEM with MARK at LNB+5 and ADIRINF at LNB+6.  The site is connected at X'800000' (segment 32) and the
+! Director has connected a writable #BGLA at the next segment.  Copies the GLA prototype there, points LNB+4 at it and
+! calls SSINIT.  tools/execfix.py links this module FIRST (so its GLA is at the start of the BGLA) and writes the
+! header: word 2 = offset of the GLA prototype, word 4 = its length.
+%SYSTEMROUTINESPEC SSINIT(%INTEGER MARK, ADIRINF)
+%SYSTEMROUTINE SSLDR(%INTEGER MARK, ADIRINF)
+%CONSTINTEGER BASE = X'00800000', BGLA = X'00840000'
+%INTEGER FROM, LEN, I, TO
+      FROM = BASE + INTEGER(BASE + 8)
+      LEN = INTEGER(BASE + 16)
+      I = 0
+      %WHILE I < LEN %CYCLE
+         INTEGER(BGLA + I) = INTEGER(FROM + I)
+         I = I + 4
+      %REPEAT
+      TO = BGLA
+      *LSS_TO
+      *ST_(%LNB+4)
+      SSINIT(MARK, ADIRINF)
+%END
+%ENDOFFILE

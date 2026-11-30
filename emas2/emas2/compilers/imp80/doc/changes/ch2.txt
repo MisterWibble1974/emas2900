@@ -1,0 +1,15 @@
+!TITLE Lower case input
+
+    Except  within  single  or  double  quotes,  lower  case text is not
+distinguished from upper case.  Thus:
+
+          %integer a     and       %INTEGER A
+
+are both acceptable and treated as equivalent.  Note that:
+
+          %integer Item 1a
+
+is not distinguished from
+
+          %integer ITEM1A
+

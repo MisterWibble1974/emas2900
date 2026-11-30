@@ -1,0 +1,31 @@
+!-parm opt,stack,nolist
+!-imp80 ctopt+sup29gsrce_sup29gs,supzz
+!-imp80 ctopt+sup29gsrce_com40s,comzz
+!-imp80 ctopt+sup29gsrce_print11s,printzz
+!-imp80 ctopt+sup29gsrce_oper38s,operzz
+!-imp80 ctopt+sup29gsrce_enter18s,enterzz
+!-imp80 ctopt+sup29gsrce_gdc03s,gdczz
+!-imp80 sup29gsrce_ndiag07s,ndiagzz
+!-imp80 ctopt+sup29gsrce_comms61s,commszz
+!-imp80 ctopt+sup29gsrce_fast46s,fastzz
+!-imp80 ctopt+sup29gsrce_tape80s,tapezz
+!-parm map
+link
+supzz
+comzz
+printzz
+operzz
+enterzz
+gdczz
+ndiagzz
+commszz
+fastzz
+tapezz
+.end
+sup29z
+!-destroy supzz,comzz,printzz,operzz,enterzz
+!-destroy gdczz,ndiagzz,commszz,fastzz,tapezz
+!-supfix sup29z,sup29ot
+!-cherish sup29ot
+!-permit sup29ot
+

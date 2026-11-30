@@ -1,0 +1,9 @@
+!-link
+volums20r_ssld05z
+volums20r_volsy
+.end
+v20z
+!-spfix v20z,v20r,v20d
+!-permit v20r
+!-destroy v20z
+

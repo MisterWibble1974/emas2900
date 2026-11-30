@@ -1,0 +1,6 @@
+%BEGIN
+%INTEGER I,X
+      %IF I=1 %THEN X=1 %ELSE %START
+         X=2
+      %FINISH %ELSE X=3
+%ENDOFPROGRAM

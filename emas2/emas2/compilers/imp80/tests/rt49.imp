@@ -1,0 +1,14 @@
+%BEGIN
+%INTEGER I,J,JJ
+      JJ=0
+%FOR I=1,1,70 %CYCLE
+      %BEGIN
+      %BYTEINTEGERARRAY A(0:4095)
+      J=ADDR(A(0))
+      %END
+      %IF JJ#J %THEN %START
+         WRITE(J,5) %AND NEWLINE %UNLESS JJ=0
+         JJ=J
+      %FINISH
+%REPEAT
+%ENDOFPROGRAM

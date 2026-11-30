@@ -1,0 +1,23 @@
+
+parm stack,maxdict,opt
+imp80 spooler1_conf,SPconfy,SPconfl,.out
+imp80 spooler1_SP,SPy,SPl,.out
+imp80 spooler1_ndiag,SPndiagy,SPndiagl,.out
+imp80 spooler1_iocp,SPiocpy,SPiocpl,.out
+IMP80 spooler1_START,SPSTARTY,SPSTARTL,.OUT
+link
+spooler1_ssld05z
+SPSTARTY
+SPY
+SPconfy
+SPiocpy
+SPndiagy
+.end
+sz
+spfix sz,st,sd
+newgen st,SPbf
+rename st,SPbf
+permit SPbf
+destroy sz
+meter
+

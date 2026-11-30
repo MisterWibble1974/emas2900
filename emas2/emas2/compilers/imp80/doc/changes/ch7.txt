@@ -1,0 +1,14 @@
+!TITLE Alternative notations
+
+    ! or | for %comment
+    %function for %fn
+    %constant for %const
+    %byte for %byte %integer
+    %half for %half %integer
+    \ for ** (real exponentiation)
+    \\ for **** (integer exponentation)
+    <> or \= for #
+    ~ for \ (logical 'not')
+    \== for ##
+!>
+

@@ -1,0 +1,43 @@
+; Minimal PLI test program
+; Tests basic arithmetic, stack, and conditional operations
+
+MODULE PLI_TEST;
+
+CODE
+
+START:
+    ; Load accumulator with value 5
+    LDI     5               ; Load immediate (if supported)
+    SL                      ; Stack and load
+
+    ; Add 3
+    LDI     3
+    IAD                     ; Integer add
+
+    ; Compare with 8
+    LDI     8
+    ICP                     ; Compare
+
+    ; Jump if equal
+    JCC     EQUAL
+
+    ; Not equal - load error code
+    LDI     1
+    J       DONE
+
+EQUAL:
+    ; Equal - load success code
+    LDI     0
+
+DONE:
+    ; Store result
+    STB
+
+    ; Exit
+    EXIT
+
+DATA
+    &result, INT    0
+    &console_port, INT    0
+
+END

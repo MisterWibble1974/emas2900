@@ -1,0 +1,31 @@
+* CPU Confidence Test - SFL assembly source.
+*
+* Assembled by tools/emas_asm.py -- the encoder the rest of the suite uses --
+* into tests/cpu_confidence_test.img.  Each case computes into ACC, compares,
+* and emits one determined result line through OUT: 1 for pass, 0 for fail.  A
+* trailing OUT 0 is the end-of-output marker, and the program then loops on
+* itself so it emits nothing further.
+*
+* tests/cpu_confidence_runner.c reads the "[EMULATOR 0,0,0] <value>" lines and
+* tallies every determined value except the trailing 0.  Comments are `*`, `!`
+* or `;` here, not `//` -- emas_asm treats `//` as part of the operand.
+
+* The image is loaded at address 0, which is also where a bare machine reads its flat interrupt table: word 2 of
+* the template entry (bytes 8-11) and of each class entry.  Code there would read as an entry and OUT would take the
+* class 9 interrupt instead of reporting, so the program starts past the template entry, which is left zero.
+        J       BEGIN
+        ORG     X'20'
+BEGIN:
+* ---- IAD (E0) literal: 42 + 10 must equal 52 ----
+        L       42
+        IAD     10
+        ICP     52
+        JE      PASS
+        OUT     0
+        J       DONE
+PASS:
+        OUT     1
+DONE:
+        OUT     0
+STOP:
+        J       STOP

@@ -1,0 +1,65 @@
+bboards=5
+
+title=General noticeboard
+name=general*@rco
+maxmsgs=100
+maxdays=30
+folder=generalf
+permit=??????/r
+
+title=E.R.C.C. Leisure Inc
+name=leisure inc*@rco
+maxmsgs=50
+maxdays=30
+folder=leisuref
+permit=er????/r
+
+title=General meetings
+name=meetings*@rco
+maxmsgs=50
+maxdays=30
+folder=meetingsf
+permit=??????/r
+
+title=DAP users noticeboard
+name=dap users*@rco
+maxmsgs=50
+maxdays=30
+folder=dapusersf
+permit=??????/r
+
+title=Test noticeboard
+name=test*@rco
+maxmsgs=10
+maxdays=1
+folder=testf
+permit=ercc??/r
+
+dlists=6
+
+title=ERCC Central Systems
+name=emas team@rco
+list=a.mckendrick@rco, a.gibbons@rco, j.maddock@rco, c.d.mcarthur@rco,
+     b.murdoch@rco, j.murison@rco, s.shaw@rco, j.wexler@rco, j.henshall@rco,
+     c.mccallum@rco, s.hayes@rco, p.stephens@rco, k.yarwood@rco
+
+title=General noticeboard
+name=general@rco
+list=general2972@rco, general2980@rco
+
+title=E.R.C.C. Leisure Inc
+name=leisure inc@rco
+list=leisureinc2972@rco, leisureinc2980@rco
+
+title=General meetings
+name=meetings@rco
+list=meetings2972@rco, meetings2980@rco
+
+title=DAP users noticeboard
+name=dap users@rco
+list=dapusers2972@rco, dapusers2980@rco
+
+title=Test noticeboard
+name=test@rco
+list=test2972@rco, test2980@rco
+

@@ -1,0 +1,21 @@
+! tools/execldr.imp for the Edinburgh Subsystem (after emas2/subsystem/ssld09s.imp), whose site is a partitioned
+! file: the GLA prototype is found through the object file map of member BASEOBJECT (at X'800020'), and the #BGLA
+! is at X'8C0000', past a basefile of up to three segments.  Entered with MARK at LNB+5 and ADIRINF at LNB+6.
+%SYSTEMROUTINESPEC SSINIT(%INTEGER MARK, ADIRINF)
+%SYSTEMROUTINE SSLDR(%INTEGER MARK, ADIRINF)
+%CONSTINTEGER OBJECT = X'00800020', BGLA = X'008C0000'
+%INTEGER FROM, LEN, I, TO, OFM
+      OFM = OBJECT + INTEGER(OBJECT + 28)
+      FROM = OBJECT + INTEGER(OFM + 16)
+      LEN = INTEGER(OFM + 20)
+      I = 0
+      %WHILE I < LEN %CYCLE
+         INTEGER(BGLA + I) = INTEGER(FROM + I)
+         I = I + 4
+      %REPEAT
+      TO = BGLA
+      *LSS_TO
+      *ST_(%LNB+4)
+      SSINIT(MARK, ADIRINF)
+%END
+%ENDOFFILE

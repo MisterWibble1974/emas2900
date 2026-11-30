@@ -1,0 +1,32 @@
+bboards=2
+
+title=General noticeboard
+name=general*@rco
+maxmsgs=100
+maxdays=30
+folder=generalf
+permit=??????/r
+
+title=Test noticeboard
+name=test*@rco
+maxmsgs=100
+maxdays=30
+folder=testf
+permit=ercc??/r
+
+dlists=3
+
+title=ERCC Central Systems
+name=emas team@rco
+list=a.mckendrick@rco, a.gibbons@rco, j.maddock@rco, c.d.mcarthur@rco,
+     b.murdoch@rco, j.murison@rco, s.shaw@rco, j.wexler@rco, j.henshall@rco,
+     c.mccallum@rco, s.hayes@rco, p.stephens@rco, k.yarwood@rco
+
+title=General noticeboard
+name=general@rco
+list=general2972@rco, general2980@rco
+
+title=Test noticeboard
+name=test@rco
+list=test2972@rco, test2980@rco
+

@@ -1,0 +1,804 @@
+IPL DISCS      = 0,6                    ! Don't move address file to discs other than these
+UPDATE         = 0,1,2,3,4,5,6          ! Only update directory from these discs
+AUTHORITY      = UKC                    ! Name authority
+DEAD LETTERS   = R.D.Eager              ! As a last resort
+SERVERS        = 133                    ! Number of mail servers
+
+NAME           = 2960                   ! Local mail (must be first entry)
+QUEUE          = -                      ! Not applicable
+UPDATE         = NO
+REMOTETYPE     = LOCAL                  ! Determines 'wrapping' for a dispatched message
+ROUTE          = +                      ! '+' means students can send to this host
+
+NAME           = ADMIN                  ! ADMIN server
+QUEUE          = ADMIN                  ! Queue for outgoing mail
+UPDATE         = NO                     ! Don't send directory updates
+REMOTETYPE     = FTP                    ! Type of server
+ROUTE          = -
+
+NAME           = COMET                  ! UNIX on VAX-11/750 (Computing)
+QUEUE          = COMET                  ! Queue for outgoing mail
+UPDATE         = NO                     ! Don't send directory updates
+REMOTETYPE     = FTP                    ! Type of server
+ROUTE          = +
+
+NAME           = HAWK                   ! UNIX on VAX-11/750 (Computing)
+QUEUE          = HAWK                   ! Queue for outgoing mail
+UPDATE         = NO                     ! Don't send directory updates
+REMOTETYPE     = FTP                    ! Type of server
+ROUTE          = +
+
+NAME           = KITE                   ! UNIX on VAX-11/750 (Computing)
+QUEUE          = KITE                   ! Queue for outgoing mail
+UPDATE         = NO                     ! Don't send directory updates
+REMOTETYPE     = FTP                    ! Type of server
+ROUTE          = +
+
+NAME           = EAGLE                  ! UNIX on VAX-11/780
+QUEUE          = EAGLE
+UPDATE         = YES                    ! Don't send directory updates
+REMOTETYPE     = FTP                    ! Type of server
+ROUTE          = +
+
+NAME           = REGI                   ! UNIX on VAX-11/750 (Registry)
+QUEUE          = -                      ! Queue for outgoing mail
+UPDATE         = NO                     ! Don't send directory updates
+REMOTETYPE     = FTP                    ! Type of server
+ROUTE          = %REGI@EAGLE
+
+NAME           = ROGER                  ! UNIX on VAX-11 (Electronics)
+QUEUE          = -                      ! Queue for outgoing mail
+UPDATE         = NO                     ! Don't send directory updates
+REMOTETYPE     = FTP                    ! Type of server
+ROUTE          = %ROGER@EAGLE
+
+NAME           = JAX                    ! UNIX on VAX-11/750 (Physics)
+QUEUE          = JAX                    ! Queue for outgoing mail
+UPDATE         = NO                     ! Don't send directory updates
+REMOTETYPE     = FTP                    ! Type of server
+ROUTE          = +
+
+NAME           = 2972                   ! 2972 at ERCC
+QUEUE          = -
+UPDATE         = NO
+REMOTETYPE     = FTP
+ROUTE          = %2972@RCO
+
+NAME           = 2980                   ! 2988 at ERCC
+QUEUE          = -
+UPDATE         = NO
+REMOTETYPE     = FTP
+ROUTE          = %2980@RCO
+
+NAME           = 2988                   ! 2988 at ERCC
+QUEUE          = -
+UPDATE         = NO
+REMOTETYPE     = FTP
+ROUTE          = %2980@RCO
+
+NAME           = ECSVAX                 ! Edinburgh CS department VAX/VMS
+QUEUE          = -
+UPDATE         = NO
+REMOTETYPE     = FTP
+ROUTE          = %ECSVAX@RCO
+
+NAME           = ERCC                   ! ERCC network
+QUEUE          = -                      ! Queue for outgoing mail
+UPDATE         = NO                     ! Don't send directory updates
+REMOTETYPE     = FTP                    ! Type of server
+ROUTE          = @RCO
+
+NAME           = ERCVAX                 ! ERCC VAX/VMS
+QUEUE          = -
+UPDATE         = NO
+REMOTETYPE     = FTP
+ROUTE          = %ERCVAX@RCO
+
+NAME           = MEMEX                  ! RCO Memex machine
+QUEUE          = -                      ! Queue for outgoing mail
+UPDATE         = NO                     ! Don't send directory updates
+REMOTETYPE     = FTP                    ! Type of server
+ROUTE          = @RCO
+
+NAME           = RCO                    ! ERCC network
+QUEUE          = ERCC                    ! Queue for outgoing mail
+UPDATE         = NO                     ! Don't send directory updates
+REMOTETYPE     = FTP                    ! Type of server
+ROUTE          = -
+
+NAME           = YORK                   ! University of York
+QUEUE          = YORK                   ! Queue for outgoing mail
+UPDATE         = NO                     ! Don't send directory updates
+REMOTETYPE     = FTP                    ! Type of server
+ROUTE          = -
+
+NAME           = ABER                   ! University of Aberdeen GEC
+QUEUE          = -
+UPDATE         = NO
+REMOTETYPE     = FTP
+ROUTE          = %ABER@RCO
+
+NAME           = AUCC                   ! Avon Universities Honeywell (MULTICS)
+QUEUE          = AUCC
+UPDATE         = NO
+REMOTETYPE     = FTP
+ROUTE          = -
+
+NAME           = BDGA                   ! ICF GEC 4082 at Bradford
+QUEUE          = -
+UPDATE         = NO
+REMOTETYPE     = FTP
+ROUTE          = %BDGA@RCO
+
+NAME           = BDGB                   ! Bradford GEC 4065
+QUEUE          = -
+UPDATE         = NO
+REMOTETYPE     = FTP
+ROUTE          = %BDGB@RCO
+
+NAME           = BGWA                   ! GEC 2050 at Bangor
+QUEUE          = -
+UPDATE         = NO
+REMOTETYPE     = FTP
+ROUTE          = %BGWA@RCO
+
+NAME           = BHGA                   ! ICF GEC 4080 at Birmingham
+QUEUE          = -
+UPDATE         = NO
+REMOTETYPE     = FTP
+ROUTE          = %BHGA@RCO
+
+NAME           = BIHA                   ! NERC Honeywell at Bidston
+QUEUE          = -
+UPDATE         = NO
+REMOTETYPE     = FTP
+ROUTE          = %BIHA@RCO
+
+NAME           = BRGA                   ! ICL GEC 4090 at Bristol
+QUEUE          = -
+UPDATE         = NO
+REMOTETYPE     = FTP
+ROUTE          = %BRGA@RCO
+
+NAME           = BRWA                   ! GEC 2050 at Bristol
+QUEUE          = -
+UPDATE         = NO
+REMOTETYPE     = FTP
+ROUTE          = %BRWA@RCO
+
+NAME           = CAGA                   ! GEC 4090 at Cambridge
+QUEUE          = -
+UPDATE         = NO
+REMOTETYPE     = FTP
+ROUTE          = %CAGA@RCO
+
+NAME           = CAGU                   ! Cambridge Universe GEC 4065
+QUEUE          = -
+UPDATE         = NO
+REMOTETYPE     = FTP
+ROUTE          = %CAGU@RCO
+
+NAME           = CAVA                   ! Cambridge HEP VAX
+QUEUE          = -
+UPDATE         = NO
+REMOTETYPE     = FTP
+ROUTE          = %CAVA@RCO
+
+NAME           = CAVS                   ! Cambridge Starlink VAX
+QUEUE          = -
+UPDATE         = NO
+REMOTETYPE     = FTP
+ROUTE          = %CAVS@RCO
+
+NAME           = CAXA                   ! Cambridge gateway to Phoenix
+QUEUE          = -
+UPDATE         = NO
+REMOTETYPE     = FTP
+ROUTE          = %CAXA@RCO
+
+NAME           = CDGA                   ! GEC 4070 at Cranfield
+QUEUE          = -
+UPDATE         = NO
+REMOTETYPE     = FTP
+ROUTE          = %CDGA@RCO
+
+NAME           = CFGA                   ! GEC 4090 at Cardiff
+QUEUE          = -
+UPDATE         = NO
+REMOTETYPE     = FTP
+ROUTE          = %CFGA@RCO
+
+NAME           = CPWA                   ! GEC 2050 at CERN
+QUEUE          = -
+UPDATE         = NO
+REMOTETYPE     = FTP
+ROUTE          = %CPWA@RCO
+
+NAME           = CPXA                   ! CERNET gateway
+QUEUE          = -
+UPDATE         = NO
+REMOTETYPE     = FTP
+ROUTE          = %CPXA@RCO
+
+NAME           = CPXB                   ! CERN reverse PAD
+QUEUE          = -
+UPDATE         = NO
+REMOTETYPE     = FTP
+ROUTE          = %CPXB@RCO
+
+NAME           = CYPA                   ! ICF Prime 550 at City University
+QUEUE          = -
+UPDATE         = NO
+REMOTETYPE     = FTP
+ROUTE          = %CYPA@RCO
+
+NAME           = DDXA                   ! Dundee DECSystem-10
+QUEUE          = DDXA
+UPDATE         = NO
+REMOTETYPE     = FTP
+ROUTE          = -
+
+NAME           = YKDB                   ! Univ of York CS dept VAX (UNIX)
+QUEUE          = YKDB
+UPDATE         = NO
+REMOTETYPE     = FTP
+ROUTE          = -
+
+NAME           = DCT                    ! Dundee College of Technology
+QUEUE          = -
+UPDATE         = NO
+REMOTETYPE     = FTP
+ROUTE          = @DDXA
+
+NAME           = DLGA                   ! DL CSE/1 GEC 4070 at Daresbury
+QUEUE          = -
+UPDATE         = NO
+REMOTETYPE     = FTP
+ROUTE          = %DLGA@RCO
+
+NAME           = DLGB                   ! DL NSFD/R1 GEC 4060 at Daresbury
+QUEUE          = -
+UPDATE         = NO
+REMOTETYPE     = FTP
+ROUTE          = %DLGB@RCO
+
+NAME           = DLGE                   ! Daresbury GEC 4090
+QUEUE          = -
+UPDATE         = NO
+REMOTETYPE     = FTP
+ROUTE          = %DLGE@RCO
+
+NAME           = DLIA                   ! Daresbury Laboratory central computers
+QUEUE          = -
+UPDATE         = NO
+REMOTETYPE     = FTP
+ROUTE          = %DLIA@RCO
+
+NAME           = DLVA                   ! Daresbury VAX
+QUEUE          = -
+UPDATE         = NO
+REMOTETYPE     = FTP
+ROUTE          = %DLVA@RCO
+
+NAME           = DLXA                   ! DL gateway to Daresbury site
+QUEUE          = -
+UPDATE         = NO
+REMOTETYPE     = FTP
+ROUTE          = %DLXA@RCO
+
+NAME           = DUNS                   ! University of Dundee DECSystem-10
+QUEUE          = -
+UPDATE         = NO
+REMOTETYPE     = FTP
+ROUTE          = %DUNS@RCO
+
+NAME           = DUVS                   ! Dundee Starlink VAX (VMS)
+QUEUE          = -
+UPDATE         = NO
+REMOTETYPE     = FTP
+ROUTE          = %DUVS@RCO
+
+NAME           = DUWA                   ! GEC 2050 at Durham
+QUEUE          = -
+UPDATE         = NO
+REMOTETYPE     = FTP
+ROUTE          = %DUWA@RCO
+
+NAME           = DYWA                   ! DESY Hamburg, GEC 2050 workstation
+QUEUE          = -
+UPDATE         = NO
+REMOTETYPE     = FTP
+ROUTE          = %DYWA@RCO
+
+NAME           = EAPA                   ! ICF Prime 400 at East Anglia
+QUEUE          = -
+UPDATE         = NO
+REMOTETYPE     = FTP
+ROUTE          = %EAPA@RCO
+
+NAME           = EAVA                   ! University of East Anglia VAX (VMS)
+QUEUE          = -
+UPDATE         = NO
+REMOTETYPE     = FTP
+ROUTE          = %EAVA@RCO
+
+NAME           = EDEE                   ! Edinburgh University Electrical Engineering VAX (UNIX)
+QUEUE          = -
+UPDATE         = NO
+REMOTETYPE     = FTP
+ROUTE          = %EDEE@RCO
+
+NAME           = EDGA                   ! Edinburgh Physics NSF GEC 4065
+QUEUE          = -
+UPDATE         = NO
+REMOTETYPE     = FTP
+ROUTE          = %EDGA@RCO
+
+NAME           = EDWA                   ! Edinburgh Physics GEC 2050 workstation
+QUEUE          = -
+UPDATE         = NO
+REMOTETYPE     = FTP
+ROUTE          = %EDWA@RCO
+
+NAME           = EDXA                   ! DEC-10 at Edinburgh
+QUEUE          = -
+UPDATE         = NO
+REMOTETYPE     = FTP
+ROUTE          = %EDXA@RCO
+
+NAME           = EKVA                   ! Kelvin labs
+QUEUE          = -
+UPDATE         = NO
+REMOTETYPE     = FTP
+ROUTE          = %EKVA@RCO
+
+NAME           = GBGU                   ! Great Baddow Universe GEC 4065
+QUEUE          = -
+UPDATE         = NO
+REMOTETYPE     = FTP
+ROUTE          = %GBGU@RCO
+
+NAME           = GWGA                   ! GEC 4070 at Glasgow
+QUEUE          = -
+UPDATE         = NO
+REMOTETYPE     = FTP
+ROUTE          = %GWGA@RCO
+
+NAME           = GXVA                   ! Starlink VAX (VMS)
+QUEUE          = -
+UPDATE         = NO
+REMOTETYPE     = FTP
+ROUTE          = %GXVA@RCO
+
+NAME           = HQGA                   ! GEC 4070 at NERC Swindon
+QUEUE          = -
+UPDATE         = NO
+REMOTETYPE     = FTP
+ROUTE          = %HQGA@RCO
+
+NAME           = HWGA                   ! Heriot Watt ICF GEC 4070
+QUEUE          = -
+UPDATE         = NO
+REMOTETYPE     = FTP
+ROUTE          = %HWGA@RCO
+
+NAME           = KWGA                   ! Keyworth GEC 4085
+QUEUE          = -
+UPDATE         = NO
+REMOTETYPE     = FTP
+ROUTE          = %KWGA@RCO
+
+NAME           = LAVA                   ! University of Lancaster VAX (VMS)
+QUEUE          = -
+UPDATE         = NO
+REMOTETYPE     = FTP
+ROUTE          = %LAVA@RCO
+
+NAME           = LEEDS                  ! University of Leeds Mechanical Engineering VAX (VMS)
+QUEUE          = -
+UPDATE         = NO
+REMOTETYPE     = FTP
+ROUTE          = %LEEDS@RCO
+
+NAME           = LEVA                   ! University of Leeds Mechanical Engineering VAX (VMS)
+QUEUE          = -
+UPDATE         = NO
+REMOTETYPE     = FTP
+ROUTE          = %LEVA@RCO
+
+NAME           = LLGA                   ! DL GEC 4085 at Liverpool
+QUEUE          = -
+UPDATE         = NO
+REMOTETYPE     = FTP
+ROUTE          = %LLGA@RCO
+
+NAME           = LLGB                   ! Liverpool Graphics GEC 4085
+QUEUE          = -
+UPDATE         = NO
+REMOTETYPE     = FTP
+ROUTE          = %LLGB@RCO
+
+NAME           = LLXA                   ! DL gateway to Liverpool site
+QUEUE          = -
+UPDATE         = NO
+REMOTETYPE     = FTP
+ROUTE          = %LLXA@RCO
+
+NAME           = MAGA                   ! Manchester GEC 4082 E.W.S.
+QUEUE          = -
+UPDATE         = NO
+REMOTETYPE     = FTP
+ROUTE          = %MAGA@RCO
+
+NAME           = MAGB                   ! DL GEC 4065 at Manchester
+QUEUE          = -
+UPDATE         = NO
+REMOTETYPE     = FTP
+ROUTE          = %MAGB@RCO
+
+NAME           = MAGC                   ! Manchester Graphics GEC 4065
+QUEUE          = -
+UPDATE         = NO
+REMOTETYPE     = FTP
+ROUTE          = %MAGC@RCO
+
+NAME           = MAXA                   ! DL gateway to Manchester site
+QUEUE          = -
+UPDATE         = NO
+REMOTETYPE     = FTP
+ROUTE          = %MAXA@RCO
+
+NAME           = NEGA                   ! ICF GEC 4070 at Newcastle
+QUEUE          = -
+UPDATE         = NO
+REMOTETYPE     = FTP
+ROUTE          = %NEGA@RCO
+
+NAME           = NEVA                   ! University of Newcastle VAX (VMS)
+QUEUE          = -
+UPDATE         = NO
+REMOTETYPE     = FTP
+ROUTE          = %NEVA@RCO
+
+NAME           = NMPA                   ! ICF Prime 400 at Nottingham
+QUEUE          = -
+UPDATE         = NO
+REMOTETYPE     = FTP
+ROUTE          = %NMPA@RCO
+
+NAME           = NOTTS                  ! University of Nottingham VAX (VMS)
+QUEUE          = -
+UPDATE         = NO
+REMOTETYPE     = FTP
+ROUTE          = %NOTTS@RCO
+
+NAME           = ODEN                   ! QZ (Stockholm) DECSystem10
+QUEUE          = -
+UPDATE         = NO
+REMOTETYPE     = FTP
+ROUTE          = %ODEN@RCO
+
+NAME           = OUCS                   ! University of Oxford Computing Centre VAX (VMS) 3
+QUEUE          = OUCS
+UPDATE         = NO
+REMOTETYPE     = FTP
+ROUTE          = -
+
+NAME           = OVX1                   ! University of Oxford Computing Centre VAX (VMS) 1
+QUEUE          = OVX1
+UPDATE         = NO
+REMOTETYPE     = FTP
+ROUTE          = -
+
+NAME           = OVX2                   ! University of Oxford Computing Centre VAX (VMS) 2
+QUEUE          = OVX2
+UPDATE         = NO
+REMOTETYPE     = FTP
+ROUTE          = -
+
+NAME           = REGA                   ! GEC 4070 at Reading
+QUEUE          = -
+UPDATE         = NO
+REMOTETYPE     = FTP
+ROUTE          = %REGA@RCO
+
+NAME           = REVS                   ! Starlink VAX at ROE
+QUEUE          = -
+UPDATE         = NO
+REMOTETYPE     = FTP
+ROUTE          = %REVS@RCO
+
+NAME           = RGWA                   ! GEC 2050 at Reading
+QUEUE          = -
+UPDATE         = NO
+REMOTETYPE     = FTP
+ROUTE          = %RGWA@RCO
+
+NAME           = RHWA                   ! GEC 2050 at Royal Holloway College
+QUEUE          = -
+UPDATE         = NO
+REMOTETYPE     = FTP
+ROUTE          = %RHWA@RCO
+
+NAME           = RLGB                   ! ICF GEC 4085 at Rutherford
+QUEUE          = -
+UPDATE         = NO
+REMOTETYPE     = FTP
+ROUTE          = %RLGB@RCO
+
+NAME           = RLGC                   ! GEC 4080 Stella Link Controller
+QUEUE          = -
+UPDATE         = NO
+REMOTETYPE     = FTP
+ROUTE          = %RLGC@RCO
+
+NAME           = RLGK                   ! GEC 4090 at Rutherford
+QUEUE          = -
+UPDATE         = NO
+REMOTETYPE     = FTP
+ROUTE          = %RLGK@RCO
+
+NAME           = RLGM                   ! Rutherford mail
+QUEUE          = -
+UPDATE         = NO
+REMOTETYPE     = FTP
+ROUTE          = %RLGM@RCO
+
+NAME           = RLGU                   ! RAL GEC 4065 gateway to Universe
+QUEUE          = -
+UPDATE         = NO
+REMOTETYPE     = FTP
+ROUTE          = %RLGU@RCO
+
+NAME           = RLIA                   ! Rutherford Laboratory IBM system
+QUEUE          = -
+UPDATE         = NO
+REMOTETYPE     = FTP
+ROUTE          = %RLIA@RCO
+
+NAME           = RLIB                   ! IBM 3032 VM/370 at Rutherford
+QUEUE          = -
+UPDATE         = NO
+REMOTETYPE     = FTP
+ROUTE          = %RLIB@RCO
+
+NAME           = RLPA                   ! ICF Prime 750 at Rutherford (Prime A)
+QUEUE          = -
+UPDATE         = NO
+REMOTETYPE     = FTP
+ROUTE          = %RLPA@RCO
+
+NAME           = RLPB                   ! ICF Prime 750 at Rutherford (Prime B)
+QUEUE          = -
+UPDATE         = NO
+REMOTETYPE     = FTP
+ROUTE          = %RLPB@RCO
+
+NAME           = RLPC                   ! EBL Prime 750 at Rutherford (Prime C)
+QUEUE          = -
+UPDATE         = NO
+REMOTETYPE     = FTP
+ROUTE          = %RLPC@RCO
+
+NAME           = RLPD                   ! RAL Development Prime
+QUEUE          = -
+UPDATE         = NO
+REMOTETYPE     = FTP
+ROUTE          = %RLPD@RCO
+
+NAME           = RLPF                   ! Rutherford Prime
+QUEUE          = -
+UPDATE         = NO
+REMOTETYPE     = FTP
+ROUTE          = %RLPF@RCO
+
+NAME           = RLVA                   ! HEP VAX-11/780 at Rutherford
+QUEUE          = -
+UPDATE         = NO
+REMOTETYPE     = FTP
+ROUTE          = %RLVA@RCO
+
+NAME           = RLVS                   ! Starlink VAX-11/780 at Rutherford
+QUEUE          = -
+UPDATE         = NO
+REMOTETYPE     = FTP
+ROUTE          = %RLVS@RCO
+
+NAME           = RLWA                   ! Development GEC 2050 at Rutherford
+QUEUE          = -
+UPDATE         = NO
+REMOTETYPE     = FTP
+ROUTE          = %RLWA@RCO
+
+NAME           = RLWB                   ! GEC 2050 (Remote 19) at Rutherford
+QUEUE          = -
+UPDATE         = NO
+REMOTETYPE     = FTP
+ROUTE          = %RLWB@RCO
+
+NAME           = RLWN                   ! RAL NERC GEC 2050 workstation
+QUEUE          = -
+UPDATE         = NO
+REMOTETYPE     = FTP
+ROUTE          = %RLWN@RCO
+
+NAME           = RLXA                   ! RAL GEC 4065 Switchstream 1 Gateway
+QUEUE          = -
+UPDATE         = NO
+REMOTETYPE     = FTP
+ROUTE          = %RLXA@RCO
+
+NAME           = ROTH                   ! Rothamsted VAX (VMS)
+QUEUE          = -
+UPDATE         = NO
+REMOTETYPE     = FTP
+ROUTE          = %ROTH@RCO
+
+NAME           = RSGA                   ! GEC 4070 at Appleton Laboratory
+QUEUE          = -
+UPDATE         = NO
+REMOTETYPE     = FTP
+ROUTE          = %RSGA@RCO
+
+NAME           = SGVA                   ! Stirling University VAX/VMS
+QUEUE          = -
+UPDATE         = NO
+REMOTETYPE     = FTP
+ROUTE          = %SGVA@RCO
+
+NAME           = SHGA                   ! GEC 4085 at Sheffield
+QUEUE          = -
+UPDATE         = NO
+REMOTETYPE     = FTP
+ROUTE          = %SHGA@RCO
+
+NAME           = SNWA                   ! GEC 2050 at Southampton
+QUEUE          = -
+UPDATE         = NO
+REMOTETYPE     = FTP
+ROUTE          = %SNWA@RCO
+
+NAME           = STAND                  ! St Andrews University VAX (VMS)
+QUEUE          = -
+UPDATE         = NO
+REMOTETYPE     = FTP
+ROUTE          = %STAND@RCO
+
+NAME           = STRHWL                 ! University of Strathclyde Honeywell (GCOS)
+QUEUE          = -
+UPDATE         = NO
+REMOTETYPE     = FTP
+ROUTE          = %STRHWL@RCO
+
+NAME           = SVPA                   ! ICF Prime 550 at Sussex
+QUEUE          = -
+UPDATE         = NO
+REMOTETYPE     = FTP
+ROUTE          = %SVPA@RCO
+
+NAME           = SVWA                   ! GEC 2050 at Sussex
+QUEUE          = -
+UPDATE         = NO
+REMOTETYPE     = FTP
+ROUTE          = %SVWA@RCO
+
+NAME           = SYPE                   ! ICF Prime 550 at Surrey
+QUEUE          = -
+UPDATE         = NO
+REMOTETYPE     = FTP
+ROUTE          = %SYPE@RCO
+
+NAME           = UCL-CS                 ! University College London
+QUEUE          = UCLMAIL
+UPDATE         = NO
+REMOTETYPE     = FTP
+ROUTE          = -
+
+NAME           = UCL-CSX                ! University College London
+QUEUE          = UCL-CS
+UPDATE         = NO
+REMOTETYPE     = FTP
+ROUTE          = -
+
+NAME           = UMPA                   ! ICF Prime 750 at UMIST
+QUEUE          = -
+UPDATE         = NO
+REMOTETYPE     = FTP
+ROUTE          = %UMPA@RCO
+
+NAME           = UMRCC                  ! University of Manchester Regional Computing Centre ICL 1900
+QUEUE          = -
+UPDATE         = NO
+REMOTETYPE     = FTP
+ROUTE          = %UMRCC@RCO
+
+NAME           = UWIST                  ! University of Wales VAX (VMS)
+QUEUE          = -
+UPDATE         = NO
+REMOTETYPE     = FTP
+ROUTE          = %UWIST@RCO
+
+NAME           = WKPA                   ! ICF Prime 550 at Warwick
+QUEUE          = -
+UPDATE         = NO
+REMOTETYPE     = FTP
+ROUTE          = %WKPA@RCO
+
+NAME           = XXDA                   ! Oxford DEC-10
+QUEUE          = -
+UPDATE         = NO
+REMOTETYPE     = FTP
+ROUTE          = %XXDA@RCO
+
+NAME           = XXVA                   ! HEP VAX-11/780 at Oxford
+QUEUE          = -
+UPDATE         = NO
+REMOTETYPE     = FTP
+ROUTE          = %XXVA@RCO
+
+NAME           = XXWA                   ! GEC 2050 at Oxford
+QUEUE          = -
+UPDATE         = NO
+REMOTETYPE     = FTP
+ROUTE          = %XXWA@RCO
+
+NAME           = XXWB                   ! Oxford Zoology PDP-11 workstation
+QUEUE          = -
+UPDATE         = NO
+REMOTETYPE     = FTP
+ROUTE          = %XXWB@RCO
+
+NAME           = YKXA                   ! DECNET gateway at York (Balham)
+QUEUE          = -
+UPDATE         = NO
+REMOTETYPE     = FTP
+ROUTE          = %YKXA@RCO
+
+NAME           = ZIVA                   ! HEP VAX at Imperial College
+QUEUE          = -
+UPDATE         = NO
+REMOTETYPE     = FTP
+ROUTE          = %ZIVA@RCO
+
+NAME           = ZIWA                   ! GEC 2050 at Imperial College
+QUEUE          = -
+UPDATE         = NO
+REMOTETYPE     = FTP
+ROUTE          = %ZIWA@RCO
+
+NAME           = ZKGA                   ! GEC at Kings College, London
+QUEUE          = -
+UPDATE         = NO
+REMOTETYPE     = FTP
+ROUTE          = %ZKGA@RCO
+
+NAME           = ZMGA                   ! GEC 4070 at Queen Mary College
+QUEUE          = -
+UPDATE         = NO
+REMOTETYPE     = FTP
+ROUTE          = %ZMGA@RCO
+
+NAME           = ZUGA                   ! UCL GEC 4085 E.W.S.
+QUEUE          = -
+UPDATE         = NO
+REMOTETYPE     = FTP
+ROUTE          = %ZUGA@RCO
+
+NAME           = ZUPA                   ! ICF Prime 550 at UCL
+QUEUE          = -
+UPDATE         = NO
+REMOTETYPE     = FTP
+ROUTE          = %ZUPA@RCO
+
+NAME           = ZUVS                   ! University College, London, Starlink VAX (VMS)
+QUEUE          = -
+UPDATE         = NO
+REMOTETYPE     = FTP
+ROUTE          = %ZUVS@RCO
+
+NAME           = ZUXA                   ! UCL LSI-11 Gateway
+QUEUE          = -
+UPDATE         = NO
+REMOTETYPE     = FTP
+ROUTE          = %ZUXA@RCO
+

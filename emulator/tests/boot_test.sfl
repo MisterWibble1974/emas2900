@@ -1,0 +1,65 @@
+; Historical, unexecuted VME-style SFL boot/console sketch.
+; This is not part of make check and does not boot in the current emulator:
+; guest tape I/O, a ROM loader, SIO, and the depicted console path are unsupported.
+; Retained as a historical fixture only; see Documentation/13-emulator-current-state.md.
+
+MODULE BOOT_TEST;
+
+CODE
+
+; Entry point
+BOOT_ENTRY:
+    ; Set up stack frame
+    PRCL                    ; Precall - stack SSN+LNB & ASF
+    LDA     &initial_stack  ; Load initial stack address
+    SL                      ; Stack & load
+
+    ; Set up LNB
+    LDA     &stack_base
+    LLN                     ; Load LNB
+
+    ; Print greeting message
+    LDA     &greeting_msg
+    SL                      ; Push address
+    CALL    PRINT_STRING    ; Call console output routine
+
+    ; Main loop
+MAIN_LOOP:
+    CALL    READ_INPUT      ; Read operator input
+    JCC     MAIN_LOOP       ; Loop if no input
+
+    ; Exit
+    EXIT                    ; Procedure exit
+
+PRINT_STRING:
+    ; Output string to console via GPC
+    LDA     &console_port
+    STSF                    ; Store SF
+    J       PRINT_DONE
+
+PRINT_DONE:
+    J       &return
+
+READ_INPUT:
+    ; Read from console
+    LDA     &console_port
+    STSF
+    J       &return
+
+RETURN:
+    EXIT
+
+END
+
+DATA
+    &initial_stack, INT     0x1000
+    &stack_base, INT        0x0FFF
+    &console_port, INT      0x0000
+    &greeting_msg, CHS      "ICL VME/OpenVME Clean-Room Emulator - Boot Successful"
+
+CODE
+    ; Boot header
+    ORG     0x00003000
+    J       BOOT_ENTRY      ; Jump to entry point
+
+END

@@ -1,0 +1,27 @@
+!-parm map
+!-link
+pd22_conny
+pd22_directy
+.end
+t#diray
+!-modify t#diray
+fuse code
+fuse gla
+close
+!-link
+pd22_xopy
+pd22_usery
+pd22_dapy
+.end
+t#dirby
+!-modify t#dirby
+fuse code
+fuse gla
+close
+!-link
+t#diray
+t#dirby
+.end
+t#diry
+!-dirfix t#diry,dirt22,dird22
+

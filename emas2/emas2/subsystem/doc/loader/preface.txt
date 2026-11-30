@@ -1,0 +1,20 @@
+!TITLE EMAS 2900 Program Loader Manual
+!TOPIC LOADER
+!KEY LOADER
+
+    This  document  describes  the  EMAS  2900  program  loader  and its
+interface to  the  user.   Various  technical  aspects  of  loading  are
+described, and  the  manual  also considers how to get the best from the
+loader.
+
+    The  manual  is  intended  for  those  users  who  require  a deeper
+understanding of loading than is given in the EMAS  2900  User's  Guide.
+The  topics  covered  in the manual vary considerably in their degree of
+difficulty since it is meant to cover the  ground  between  someone  who
+wishes  to know just a little more than the User's Guide and someone who
+needs to study the loader code.  If you are in the former category  then
+the system interface, the 'Technical Aspects' section and the appendices
+are probably best avoided.
+!PAGE
+
+

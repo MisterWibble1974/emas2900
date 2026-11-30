@@ -1,0 +1,26 @@
+detach pd_cw,300,.in
+rerun=yes
+name=cw
+order=1
+.end
+detach pd_dw,300,.in
+rerun=yes
+name=dw
+order=2
+.end
+detach pd_pw,300,.in
+rerun=yes
+name=pw
+order=3
+.end
+detach pd_uw,300,.in
+rerun=yes
+name=uw
+order=4
+.end
+detach pd_xw,300,.in
+rerun=yes
+name=xw
+order=5
+.end
+
