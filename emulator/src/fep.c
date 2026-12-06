@@ -22,6 +22,9 @@
 #define CODE_WANT    10u          /* front end -> mainframe: "transfer requested" */
 #define LINES        64u          /* control lines 2-9; terminal n (even, 16 up) uses lines n and n+1 */
 #define IN_MAX       512u
+#define FTP_IN_CONTROL  6u
+#define FTP_OUT_CONTROL 7u
+#define FTP_DATA_LINE0  48u                 /* FTP call n (pair reference n) uses lines 48+2(n-1) and 49+2(n-1) */
 #define QUEUE_LEN    64u
 
 static uint32_t queue[QUEUE_LEN][6];
@@ -57,7 +60,38 @@ static void queue_message(uint32_t w0, uint32_t w1)
 }
 
 /* Send bytes up an input line: keep them, and ask the mainframe to read. */
+static struct { uint8_t b[IN_MAX]; uint32_t n; } held[LINES];       /* FTP data not yet delivered: one piece per enable */
+
+static void raw_input(unsigned line, const uint8_t *b, uint32_t n);
+
+/* FTRANS enables its input after it sends, and wants each transfer control code (00 4x yy) in a block of its own. */
+static void deliver_held(unsigned line)
+{
+    uint32_t k = held[line].n >= 3u && held[line].b[0] == 0u && (held[line].b[1] & 0xF0u) == 0x40u ? 3u : 0u;
+    if (!k) {                                   /* data go with the control code that ends them (the end of a block flags a TCC) */
+        for (k = 1u; k < held[line].n && !(held[line].b[k] == 0u && k + 1u < held[line].n && (held[line].b[k + 1u] & 0xF0u) == 0x40u); k++) ;
+        k = k + 3u <= held[line].n ? k + 3u : held[line].n;
+    }
+    uint8_t piece[IN_MAX];
+    memcpy(piece, held[line].b, k);
+    memmove(held[line].b, held[line].b + k, held[line].n - k);
+    held[line].n -= k;
+    if (getenv("VME_FEP_TRACE")) fprintf(stderr, "[FEP] deliver %u bytes on line %u, %u left\n", k, line, held[line].n);
+    raw_input(line, piece, k);
+}
+
 static void send_input(unsigned line, const uint8_t *b, uint32_t n)
+{
+    if (line >= FTP_DATA_LINE0 && line < LINES && n <= IN_MAX - held[line].n) {
+        memcpy(held[line].b + held[line].n, b, n);
+        held[line].n += n;
+        if (enabled[line] && input[line].n == 0u) deliver_held(line);
+        return;
+    }
+    raw_input(line, b, n);
+}
+
+static void raw_input(unsigned line, const uint8_t *b, uint32_t n)
 {
     if (line >= LINES || !enabled[line] || n > IN_MAX - input[line].n) { fprintf(stderr, "[FEP] line %u cannot take input\n", line); return; }
     memcpy(input[line].b + input[line].n, b, n);
@@ -257,6 +291,8 @@ static void control_message(const uint8_t *m)
     for (unsigned i = 0; i < 6u; i++) w[i] = get32(m + 4u * i);
     if (w[0] == 0xFFFFFFFFu) return;                           /* idle */
     const unsigned line = w[0] >> 16, code = w[0] & 0xFFFFu;
+    if (getenv("VME_FEP_TRACE") && line >= 4u && line != 16u + 2u * 0u && (line < 16u || line >= 48u))
+        fprintf(stderr, "[FEP] control: line %u code %u words %08X %08X %08X %08X %08X\n", line, code, w[1], w[2], w[3], w[4], w[5]);
     if (line >= LINES) return;
     if (code == CODE_CONNECT) {
         host_stream[line] = (uint16_t)w[5];
@@ -268,6 +304,14 @@ static void control_message(const uint8_t *m)
         output[line].waiting = false;
         output[line].prompt = 0u;
         queue_message((uint32_t)host_stream[line] << 16 | CODE_ENABLE, 0u);
+        if (held[line].n) deliver_held(line);
+        /* FTRANS enables a data stream to send one command or block (mode X'40' data, X'50' untranslated data, X'60' command): the
+         * buffer, as long as it is, is full already. */
+        if (line >= FTP_DATA_LINE0 && (host_stream[line] & 1u) && (w[1] >> 20 & 0xFu) >= 4u && (w[1] >> 20 & 0xFu) <= 6u) {
+            output[line].size = (w[5] & 0xFFFFu) + 2u;        /* the word is the length less one; a full buffer must not look empty */
+            output[line].filled = (w[5] & 0xFFFFu) + 1u;
+            queue_message((uint32_t)host_stream[line] << 16 | CODE_WANT, 0u);
+        }
         if (line >= TERM(0) && line < TERM(DEVICES) && !(line & 1u) && stopping[(line - TERM(0)) / 2u]) {
             stopping[(line - TERM(0)) / 2u] = false;
             end_session((line - TERM(0)) / 2u);
@@ -278,7 +322,7 @@ static void control_message(const uint8_t *m)
         queue_message((uint32_t)host_stream[line] << 16 | CODE_DISABLE, 0u);
     } else if (code == CODE_DISCONNECT) {
         enabled[line] = false;
-        input[line].n = 0u;
+        input[line].n = held[line].n = 0u;
         output[line].size = 0u;
         queue_message((uint32_t)host_stream[line] << 16 | CODE_DISCONNECT, 0u);
         if (line >= TERM(0) && line < TERM(DEVICES) && !(line & 1u) && active[(line - TERM(0)) / 2u]) {
@@ -304,8 +348,207 @@ static void control_message(const uint8_t *m)
     }
 }
 
-uint32_t fep_from_host(int line, const uint8_t *buf, uint32_t len)
+/* FTRANS's FTP control lines (ft12s FTP in/out control stream 6 and 7): it writes FTP messages on 7 and reads our replies on 6.
+ * A message is a length byte (the index of its last byte), a type, a halfword pair reference, the in and out idents of the
+ * data stream pair (halfwords), then the station address as a counted string at byte 8.  Type 1 (NSI) or 4 (TS) with a pair
+ * reference is an allocate request: we answer with the same type, the same reference, and the numbers of two lines for
+ * the call's data streams (an ident of 0 would refuse the call). */
+
+#define MAX_CALLS 7u
+static struct { uint8_t rec[512]; uint32_t have; uint8_t sub[64]; uint32_t nsub; unsigned phase; char name[64]; FILE *out; bool send; } ftp_call[MAX_CALLS];
+
+static void ftp_control(const uint8_t *b, uint32_t n)
 {
+    static uint8_t m[256];
+    static uint32_t have;
+    for (uint32_t i = 0; i < n; i++) {
+        if (have == 0u && b[i] == 0u) continue;
+        m[have++] = b[i];
+        if (have < (uint32_t)m[0] + 1u && have < sizeof m) continue;
+        const unsigned type = m[1], pair = (unsigned)m[2] << 8 | m[3];
+        if ((type == 1u || type == 4u) && pair >= 1u && pair <= (LINES - FTP_DATA_LINE0) / 2u) {
+            const unsigned in = FTP_DATA_LINE0 + 2u * (pair - 1u), out = in + 1u;
+            const uint8_t r[8] = { 7u, (uint8_t)type, m[2], m[3], 0u, (uint8_t)in, 0u, (uint8_t)out };
+            fprintf(stderr, "[FEP] FTP allocate, pair %u: data lines %u and %u\n", pair, in, out);
+            send_input(FTP_IN_CONTROL, r, sizeof r);
+        } else if (type == 3u && pair >= 1u && pair <= (LINES - FTP_DATA_LINE0) / 2u) {      /* deallocate: the call is over */
+            const uint8_t r[8] = { 7u, 3u, m[2], m[3], 0u, 0u, 0u, 0u };
+            fprintf(stderr, "[FEP] FTP deallocate, pair %u\n", pair);
+            ftp_call[pair - 1u] = (typeof(ftp_call[0])){ 0 };
+            send_input(FTP_IN_CONTROL, r, sizeof r);
+        } else
+            fprintf(stderr, "[FEP] FTP message type %u, pair %u not handled\n", type, pair);
+        have = 0u;
+    }
+}
+
+/* The data lines of an FTP call.  FTRANS is the P station and we are the Q station (the receiver of a file, for now; the
+ * file goes to $VME_FTP_DIR/<its name>).
+ * Commands go in sub-records: a length byte (up to 63, X'80' on the last of a command), then that many bytes.  A command
+ * is a type (SFT 4, GO 1, RPOS 2, RNEG 3, STOP 0, STOPACK 5), a parameter count and the parameters: an identifier, an
+ * operator (X'20' bits: two bytes of value follow; X'30' strings: a counted string; X'80' monitor: the Q station says what
+ * it chose), then the value.  After the SFT and its answer comes a GO; then the data, in its own mode. */
+
+static void ftp_dump_command(const uint8_t *r, uint32_t n)
+{
+    static const char *const names[] = { "STOP", "GO", "RPOS", "RNEG", "SFT", "STOPACK" };
+    if (n < 2u) { fprintf(stderr, "[FEP]   short command\n"); return; }
+    fprintf(stderr, "[FEP]   %s, %u parameters\n", r[0] < 6u ? names[r[0]] : "?", r[1]);
+    uint32_t i = 2u;
+    for (unsigned k = 0; k < r[1] && i + 2u <= n; k++) {
+        const unsigned id = r[i], op = r[i + 1u];
+        i += 2u;
+        if ((op & 0x70u) == 0x20u && i + 2u <= n) {
+            fprintf(stderr, "[FEP]     %02X %02X bits %04X\n", id, op, (unsigned)r[i] << 8 | r[i + 1u]);
+            i += 2u;
+        } else if ((op & 0x70u) == 0x30u && i < n) {
+            const unsigned l = r[i];
+            fprintf(stderr, "[FEP]     %02X %02X string \"%.*s\"\n", id, op, (int)(i + 1u + l <= n ? l : n - i - 1u), r + i + 1u);
+            i += 1u + l;
+        } else
+            fprintf(stderr, "[FEP]     %02X %02X (value not understood)\n", id, op);
+    }
+}
+
+/* P receives: send the file $VME_FTP_DIR/<name> as SS, CS, the records, ES. */
+static void ftp_send_file(unsigned call)
+{
+    const char *dir = getenv("VME_FTP_DIR");
+    char path[256];
+    snprintf(path, sizeof path, "%s/%s", dir ? dir : ".", ftp_call[call].name);
+    FILE *f = fopen(path, "rb");
+    fprintf(stderr, "[FEP] call %u: %s %s\n", call + 1u, f ? "reading" : "cannot read", path);
+    static uint8_t buf[8192];
+    uint32_t n = 0u;
+    static const uint8_t ss[3] = { 0x00u, 0x40u, 0x00u }, cs[3] = { 0x00u, 0x42u, 0xC0u }, es[3] = { 0x00u, 0x43u, 0x00u };
+    memcpy(buf, ss, 3u); memcpy(buf + 3, cs, 3u); n = 6u;
+    char line[256];
+    while (f && fgets(line, sizeof line, f) && n + 70u < sizeof buf) {
+        size_t len = strlen(line);
+        if (len && line[len - 1u] == '\n') len--;
+        for (size_t i = 0;; ) {
+            const size_t c = len - i > 63u ? 63u : len - i;
+            const bool last = i + c >= len;
+            buf[n++] = (uint8_t)(c | (last ? 0x80u : 0u));
+            memcpy(buf + n, line + i, c); n += (uint32_t)c; i += c;
+            if (last) break;
+        }
+    }
+    if (f) fclose(f);
+    memcpy(buf + n, es, 3u); n += 3u;
+    send_input(FTP_DATA_LINE0 + 2u * call, buf, n);
+}
+
+static void ftp_command(unsigned call, const uint8_t *r, uint32_t n)
+{
+    unsigned *phase = &ftp_call[call].phase;
+    fprintf(stderr, "[FEP] call %u command (phase %u):\n", call + 1u, *phase);
+    ftp_dump_command(r, n);
+    if (*phase == 0u && n >= 2u && r[0] == 4u) {                  /* SFT: agree, and say what we chose where P left a choice */
+        uint8_t rpos[64] = { 0u, 0x02u, 0u };                       /* sub-record length, RPOS, parameter count */
+        uint32_t k = 3u, i = 2u;
+        for (unsigned q = 0; q < r[1] && i + 2u <= n; q++) {
+            const unsigned id = r[i], op = r[i + 1u];
+            i += 2u;
+            if ((op & 0x70u) == 0x20u && i + 2u <= n) {
+                const unsigned v = (unsigned)r[i] << 8 | r[i + 1u];
+                i += 2u;
+                if (id == 0x01u) ftp_call[call].send = (v & 0x8000u) != 0u;     /* mode bit X'8000': P wants to receive, so we send */
+                if ((op & 0x80u) || (op & 7u) != 2u) {              /* a choice, or a request to be told */
+                    unsigned pick = v;
+                    if (id == 0x02u || id == 0x03u || id == 0x20u) pick = v & -v;      /* the lowest permitted */
+                    if (id == 0x02u || id == 0x03u) pick = 1u;       /* ISO text, OSI text format */
+                    rpos[k++] = (uint8_t)id; rpos[k++] = 0x22u; rpos[k++] = (uint8_t)(pick >> 8); rpos[k++] = (uint8_t)pick;
+                    rpos[2]++;
+                }
+            } else if ((op & 0x70u) == 0x30u && i < n) {
+                if (id == 0x40u) {                                   /* the file name: kept to the characters a host file may have */
+                    unsigned m = 0u;
+                    for (unsigned c = 0; c < r[i] && i + 1u + c < n && m < sizeof ftp_call[call].name - 1u; c++) {
+                        const char ch = (char)r[i + 1u + c];
+                        ftp_call[call].name[m++] = (ch >= '0' && ch <= '9') || (ch >= 'A' && ch <= 'Z') || (ch >= 'a' && ch <= 'z') ||
+                                                    ch == '_' || ch == '-' ? ch : '_';
+                    }
+                    ftp_call[call].name[m] = '\0';
+                }
+                i += 1u + r[i];
+            }
+        }
+        rpos[0] = (uint8_t)(0x80u | (k - 1u));
+        send_input(FTP_DATA_LINE0 + 2u * call, rpos, k);
+        *phase = 1u;
+    } else if (*phase == 1u && n >= 2u && r[0] == 1u) {
+        if (ftp_call[call].send) { ftp_send_file(call); *phase = 6u; }
+        else *phase = 2u;                                           /* GO: the data follow */
+    } else if (n >= 2u && r[0] == 0u) {                             /* STOP: acknowledge it with the same status */
+        uint8_t ack[16] = { 0u, 0x05u, 0x01u };
+        uint32_t k = 3u;
+        for (uint32_t i = 2u; i + 4u <= n && k + 4u <= sizeof ack; i++)
+            if (r[i] == 0x0Fu && r[i + 1u] == 0x22u) { memcpy(ack + k, r + i, 4u); k += 4u; break; }
+        if (k == 3u) { ack[2] = 0u; }
+        ack[0] = (uint8_t)(0x80u | (k - 1u));
+        send_input(FTP_DATA_LINE0 + 2u * call, ack, k);
+        *phase = 4u;
+    }
+}
+
+static void ftp_data(unsigned call, const uint8_t *b, uint32_t n)
+{
+    if (ftp_call[call].phase == 2u) {
+        fprintf(stderr, "[FEP] call %u data, %u bytes\n", call + 1u, n);
+        uint32_t end = n;
+        if (n >= 3u && b[n - 3u] == 0u && (b[n - 2u] & 0xF0u) == 0x40u) end = n - 3u;     /* a transfer control code at the end */
+        if (!ftp_call[call].out) {
+            const char *dir = getenv("VME_FTP_DIR");
+            char path[256];
+            snprintf(path, sizeof path, "%s/%s", dir ? dir : ".", ftp_call[call].name[0] ? ftp_call[call].name : "FTPFILE");
+            ftp_call[call].out = fopen(path, "wb");
+            fprintf(stderr, "[FEP] call %u: %s %s\n", call + 1u, ftp_call[call].out ? "writing" : "cannot write", path);
+        }
+        for (uint32_t i = 0; i < end;) {                            /* sub-records of text: a length, X'80' at the end of a record */
+            const uint32_t len = b[i] & 0x3Fu, eor = b[i] & 0x80u;
+            i++;
+            if (ftp_call[call].out) {
+                fwrite(b + i, 1, i + len <= end ? len : end - i, ftp_call[call].out);
+                if (eor) fputc('\n', ftp_call[call].out);
+            }
+            i += len;
+        }
+        if (end < n && (b[n - 2u] & 0x0Fu) == 3u) {                  /* ES: the end of the data; we say it arrived */
+            if (ftp_call[call].out) { fclose(ftp_call[call].out); ftp_call[call].out = NULL; }
+            const uint8_t er[3] = { 0x00u, 0x47u, 0x00u };
+            send_input(FTP_DATA_LINE0 + 2u * call, er, sizeof er);
+            ftp_call[call].phase = 3u;
+        }
+        return;
+    }
+    if (ftp_call[call].phase == 6u && n == 3u && b[0] == 0u && (b[1] & 0xF0u) == 0x40u) return;     /* P's ER: the file has arrived */
+    if (ftp_call[call].phase == 3u || ftp_call[call].phase == 4u) {
+        /* after the data, FTRANS sends a STOP in command mode; fall through to read it */
+    } else if (ftp_call[call].phase > 4u && ftp_call[call].phase != 6u) return;
+    for (uint32_t i = 0; i < n; i++) {
+        unsigned *have = (unsigned *)&ftp_call[call].have;
+        if (ftp_call[call].nsub == 0u) { ftp_call[call].sub[0] = b[i]; ftp_call[call].nsub = 1u; }
+        else ftp_call[call].sub[ftp_call[call].nsub++] = b[i];
+        const uint32_t want = (ftp_call[call].sub[0] & 0x3Fu) + 1u;
+        if (ftp_call[call].nsub < want) continue;
+        if (*have + want - 1u <= sizeof ftp_call[call].rec) {
+            memcpy(ftp_call[call].rec + *have, ftp_call[call].sub + 1, want - 1u);
+            *have += want - 1u;
+        }
+        const bool last = ftp_call[call].sub[0] & 0x80u;
+        ftp_call[call].nsub = 0u;
+        if (last) {
+            const uint32_t total = *have;
+            *have = 0u;
+            ftp_command(call, ftp_call[call].rec, total);
+        }
+    }
+}
+
+uint32_t fep_from_host(int line, const uint8_t *buf, uint32_t len, bool *end)
+{
+    *end = false;
     if (line == FEP_CONTROL_OUT) {
         for (uint32_t i = 0; i + MSG_BYTES <= len; i += MSG_BYTES) control_message(buf + i);
         return len;
@@ -320,10 +563,19 @@ uint32_t fep_from_host(int line, const uint8_t *buf, uint32_t len)
         return 0u;
     }
     if (len > due) len = due;
+    if (getenv("VME_FEP_TRACE") && line != 3) {      /* what the mainframe writes on a control line */
+        fprintf(stderr, "[FEP] line %d (host stream %u): %u bytes:", line, host_stream[line], len);
+        for (uint32_t i = 0; i < len && i < 64u; i++) fprintf(stderr, " %02X", buf[i]);
+        fputc('\n', stderr);
+    }
     output[line].taken = (output[line].taken + len) % output[line].size;
+    if (line == (int)FTP_OUT_CONTROL) ftp_control(buf, len);
+    if (line >= (int)FTP_DATA_LINE0 && (line & 1) && (unsigned)(line - FTP_DATA_LINE0) / 2u < MAX_CALLS) ftp_data((unsigned)(line - FTP_DATA_LINE0) / 2u, buf, len);
     if (line == 3) director_output(buf, len);
     else if (line > (int)TERM(0) && line < (int)TERM(DEVICES) && (line & 1))
         to_controller('O', ((unsigned)line - TERM(0)) / 2u, buf, len);
+    if (line >= (int)FTP_DATA_LINE0 && (line & 1) && output[line].taken == output[line].filled)
+        *end = true;                              /* a whole command or block has gone: the sender is told (comms61s "y") */
     output_drained((unsigned)line);
     if (output[line].taken != output[line].filled || output[line].prompt)
         queue_message((uint32_t)host_stream[line] << 16 | CODE_WANT, 0u);

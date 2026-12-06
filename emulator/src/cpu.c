@@ -9366,7 +9366,7 @@ static uint32_t gpc_fep_chain(system_t *sys, uint32_t rcb, uint32_t lba, uint32_
         const uint32_t nw = (w & ~(0xFFu << sh)) | ((uint32_t)buf[i] << sh);
         if (line >= 0) mem_write32_phys(sys, base + wa, nw); else gpc_dma_wr(sys, true, wa, nw);
     }
-    if (out) n = fep_from_host(line, buf, n);
+    if (out) { bool done = false; n = fep_from_host(line, buf, n, &done); if (done) *flags = 0x0100u; }
     return room - n;
 }
 
@@ -9386,8 +9386,8 @@ static void gpc_fep_poll(system_t *sys)
 }
 
 /* Magnetic tape on a GPC stream (EMAS tape80s, P series).  One deck cluster per stream, the mechanism number in the top
- * byte of the request block's initialisation word (rcb word 6); the nth `tape` device listed for the stream is mechanism
- * n, its `file` in the
+ * byte of the request block's initialisation word (rcb word 6); the deck configured on stream s+n is mechanism n of the
+ * cluster on stream s, its `file` in the
  * common .tap format: each record is a 4-byte little-endian length, the data, and the length again; length 0 is a tape
  * mark.  `write = yes` lets the tape be written.
  *
@@ -9413,12 +9413,13 @@ static FILE *tape_image(system_t *sys, uint32_t port, uint32_t trunk, uint32_t s
 {
     typeof(g_tape[0][0]) *t = &g_tape[strm & 15u][mech & 7u];
     if (!t->tried) {
-        uint32_t nth = 0u;
         t->tried = true;
+        /* GROPE gives a tape stream the next 3 (or 7) streams as its further mechanisms: mechanism n of the cluster on
+         * stream s is the deck configured on stream s+n. */
         for (int i = 0; i < sys->device_layout.num_devices && i < MAX_DEVICES; i++) {
             const device_info_t *d = &sys->device_layout.devices[i];
-            if (d->port == port && d->trunk == trunk && (uint32_t)strtoul(d->stream, NULL, 0) == strm &&
-                strcmp(d->type, "tape") == 0 && nth++ == mech && d->file[0]) {
+            if (d->port == port && d->trunk == trunk && (uint32_t)strtoul(d->stream, NULL, 0) == strm + mech &&
+                strcmp(d->type, "tape") == 0 && d->file[0]) {
                 t->writable = d->writable;
                 t->f = fopen(d->file, d->writable ? "r+b" : "rb");
                 if (!t->f) fprintf(stderr, "[MT] cannot open %s\n", d->file);
@@ -9521,6 +9522,8 @@ static bool gpc_tape_op(system_t *sys, uint32_t port, uint32_t trunk, uint32_t s
     if (!tape_command(cmd))
         return false;                                      /* connect, properties, ...: the general loop */
     const uint32_t mech = (gpc_dma_rd(sys, true, rcb + 24u) >> 24) & 7u;
+    { static FILE *tr; static int init; if (!init) { const char *e = getenv("VME_TAPE_TRACE"); init = 1; if (e) tr = fopen(e, "w"); }
+      if (tr) { fprintf(tr, "%llu strm %u mech %u cmd %02X\n", (unsigned long long)sys->master_beats, strm, mech, cmd); fflush(tr); } }
     FILE *f = tape_image(sys, port, trunk, strm, mech);
     *residue = (cmd == 0x02u || cmd == 0x03u) ? gpc_dma_rd(sys, true, e) & 0x00FFFFFFu : 0u;
     typeof(g_tape[0][0]) *t = &g_tape[strm & 15u][mech];

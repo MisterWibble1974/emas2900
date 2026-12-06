@@ -11,7 +11,7 @@
 
 /* The mainframe wrote len bytes to a line: returns how many the front end took.  On a data line that is only as far
  * as the mainframe had said it had filled its buffer. */
-uint32_t fep_from_host(int line, const uint8_t *buf, uint32_t len);
+uint32_t fep_from_host(int line, const uint8_t *buf, uint32_t len, bool *end);
 /* The mainframe is reading a line with room for `room` bytes: returns how many were put in buf.  *end is set when
  * that is the end of a message (the host then tells the line's owner). */
 uint32_t fep_to_host(int line, uint8_t *buf, uint32_t room, bool *end);
