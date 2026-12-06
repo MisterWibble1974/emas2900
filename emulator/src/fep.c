@@ -474,6 +474,20 @@ static void ftp_command(unsigned call, const uint8_t *r, uint32_t n)
                 i += 1u + r[i];
             }
         }
+        if (ftp_call[call].send) {                                  /* P wants a file: refuse it if there is none */
+            const char *dir = getenv("VME_FTP_DIR");
+            char path[256];
+            snprintf(path, sizeof path, "%s/%s", dir ? dir : ".", ftp_call[call].name);
+            FILE *f = fopen(path, "rb");
+            if (f) fclose(f);
+            else {
+                fprintf(stderr, "[FEP] call %u: no file %s: RNEG\n", call + 1u, path);
+                const uint8_t rneg[7] = { 0x86u, 0x03u, 0x01u, 0x0Fu, 0x22u, 0x10u, 0x02u };   /* RNEG, one parameter: status X'1002' (rejected attribute) */
+                send_input(FTP_DATA_LINE0 + 2u * call, rneg, sizeof rneg);
+                *phase = 1u;
+                return;
+            }
+        }
         rpos[0] = (uint8_t)(0x80u | (k - 1u));
         send_input(FTP_DATA_LINE0 + 2u * call, rpos, k);
         *phase = 1u;
