@@ -5169,7 +5169,7 @@ error:
          %if flag = ok %start;          !CREATED OK?
             seg = 0;  gap = 0
             %if TARGET # 2900 %then flag = dconnect(user,file,fsys,r!w,seg,gap) %c
-             %else flag = dconnect(user, file, fsys, mode, 0, seg, gap); !the caller's mode, so a shared (WS-ALLOW) file is shared from the start
+             %else flag = dconnect(user, file, fsys, r!w, 0, seg, gap)
             %if flag = ok %start;       !CONNECTED OK?
                caddr = seg<<seg shift;         !SET CONNECT ADDRESS
                file header == record(caddr)

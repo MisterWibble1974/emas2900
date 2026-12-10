@@ -10,7 +10,7 @@
 set -uo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
-SRC="$ROOT/emas2/emas2/supervisor"
+SRC="$("$ROOT/tools/srcpatch.sh" emas2/emas2/supervisor supervisor)"
 OUT="${1:-$ROOT/build/work/sup/build}"
 CDIR="${IMP8004_SUP_DIR:-$ROOT/build/work/sup/x86}"
 EXE="$CDIR/imp8004"
@@ -32,7 +32,8 @@ for name in $MODULES; do
   if [ "$name" != "ndiag07s" ]; then
     # the card reader driver is left out of the distributed options
     tr -d '\032\r' < "$SRC/ctopt.imp" | grep -v '^%ENDOFFILE' |
-        sed 's/^%CONSTINTEGER CRFITTED=NO;/%CONSTINTEGER CRFITTED=YES;/' >> "$src"
+        sed -e 's/^%CONSTINTEGER CRFITTED=NO;/%CONSTINTEGER CRFITTED=YES;/' \
+            -e "s/^%CONSTINTEGER SSERIES=NO;/%CONSTINTEGER SSERIES=${SSERIES:-NO};/" >> "$src"
   fi
   tr -d '\032\r' < "$SRC/$name.imp" >> "$src"
   ( cat "$src"; printf '\n%%END\n%%ENDOFPROGRAM\n' ) | "$EXE" "$OUT/$name.obj" > "$OUT/$name.log" 2>&1

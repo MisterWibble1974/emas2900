@@ -35,6 +35,7 @@ void clock_init(system_t *sys) {
  *     class-4 stub IST4I reads (chop22bs.imp:1344: `*LB_X'44000000'; *ADB_I`).
  * See ORDER-CODE.md, "The GDC interval timer: why class 4". */
 static void clock_gdc_tick(system_t *sys) {
+    if (((sys->ocp_characteristics >> IMGLINE_INFRA_SHIFT) & 0xFFu) == 0x01u) return;   /* an S series has no GPCs: its GDC is ticked by the class-6 interval timer, and a class-4 interrupt with no DCU word is a surprise */
     for (int i = 0; i < sys->device_layout.num_controllers && i < MAX_CONTROLLERS; i++) {
         const controller_info_t *c = &sys->device_layout.controllers[i];
         if (strcmp(c->type, "gpc") != 0) continue;

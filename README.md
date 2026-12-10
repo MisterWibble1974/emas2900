@@ -47,6 +47,19 @@ Logs go to `outdir/log/`; it stops at the first failure.
 
 The ICL link and fix tools are not in the source corpus; the Python scripts in `tools/` stand in for them.
 
+## The S series
+
+`make s` (or `tools/build_s.sh`) builds the same system for an S-series machine: an SCU1 2956 with DCU1 discs, tapes, printers
+and the front end on SCU streams. It reuses the programs of the P-series build and adds the S-series CHOPSUPE
+(`tools/compile_s.sh`, configuration `tools/emas-s.conf`, table `tools/make_sconfig.py`) and supervisor
+(`SSERIES=YES tools/build_supervisor.sh`). Output: `build/emas-s` and `build/system-s`. `make run-s` boots it (`make run-s OPS=file`
+takes the operator's lines from a file), `make test-s` runs the test programs on it.
+
+### The EMAS sources are not changed
+
+`emas2/` is the original snapshot, byte for byte. The few fixes the build needs are in `patches/*.patch` (what each does is
+in `patches/README.md`); `tools/srcpatch.sh` applies them to a copy under `build/src/` and the build uses that copy.
+
 ### Where things sit on the disc (4096-byte pages)
 
 | Page | Contents |

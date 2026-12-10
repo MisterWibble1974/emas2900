@@ -14,7 +14,7 @@
  * with a flat 16-bit `instruction` word and reads results out of
  * `g_ocp.regs.pc`, `.acc` and friends.  The real machine has neither: dispatch
  * is `cpu_step(system_t *)` on a 32-bit word fetched from memory, the
- * registers are `sys->cpu.PC` / `.ACC` / ..., and the primary format is 32 bits
+ * registers are `sys->cpu->PC` / `.ACC` / ..., and the primary format is 32 bits
  * with k" = 0..5 (`L 0x60` is 0x61800000, not 0x6005).  So this is not a
  * mechanical port -- every check has to plant a word in memory, set the
  * machine up, step, and compare, and the 16-bit word each check passes in
@@ -23,7 +23,7 @@
  * Two of its expectations encode a machine this one does not have.  `check_l`
  * treats "PC changed" as a FAILURE, which is a statement about a model where
  * the PC is not advanced by the instruction; on this machine PC is advanced by
- * the dispatcher (`if (sys->cpu.PC == pc) sys->cpu.PC += insn_len`), so a check
+ * the dispatcher (`if (sys->cpu->PC == pc) sys->cpu->PC += insn_len`), so a check
  * written that way would fail on a correct implementation.
  *
  * WHAT IS WORTH KEEPING: this is the only file in the tree that names

@@ -375,7 +375,7 @@ void mem_init(system_t *sys) {
     sys->main_store = (uint8_t *)calloc(1, sys->legacy_ram_size);
     sys->main_store_64 = (uint64_t *)sys->main_store;
     /* Initialize privileged system stack pointer */
-    sys->cpu.system_stack_ptr = SYSTEM_STACK_TOP;
+    sys->cpu->system_stack_ptr = SYSTEM_STACK_TOP;
     sys->current_vm_index = 0;
     for (int i = 0; i < MAX_VM_TABLE; i++) {
         sys->vm_table[i].vm_id = 0;
@@ -407,7 +407,7 @@ void mem_reinit(system_t *sys) {
     memset(page_map, 0, sizeof(page_map));
     sys->main_store = (uint8_t *)calloc(1, sys->legacy_ram_size);
     sys->main_store_64 = (uint64_t *)sys->main_store;
-    sys->cpu.system_stack_ptr = SYSTEM_STACK_TOP;
+    sys->cpu->system_stack_ptr = SYSTEM_STACK_TOP;
     sys->current_vm_index = 0;
     for (int i = 0; i < MAX_VM_TABLE; i++) {
         sys->vm_table[i].vm_id = 0;
@@ -642,8 +642,13 @@ bool mem_fetch32(system_t *sys, uint32_t vaddr, uint32_t *out_word) {
  * paged stack segment (LST(0)) while the next word of the same store is still addressed through that segment.  Only
  * AVAILABLE entries are held, so a not-available segment still faults and gets paged in. */
 #define SLAVE_SEGS 16384u
-static segment_descriptor_t *g_slave;
-static uint8_t *g_slave_valid;
+/* One cache per OCP: an OCP's slave registers are its own. */
+static segment_descriptor_t *g_slave_o[MAX_OCPS];
+static uint8_t *g_slave_valid_o[MAX_OCPS];
+static unsigned g_mem_ocp;
+#define g_slave g_slave_o[g_mem_ocp]
+#define g_slave_valid g_slave_valid_o[g_mem_ocp]
+void mem_select_ocp(unsigned n) { g_mem_ocp = (n < MAX_OCPS) ? n : 0u; }
 static void slave_clear(void) { if (g_slave_valid) memset(g_slave_valid, 0, MAX_VM_TABLE * SLAVE_SEGS); }
 
 void tlb_flush(system_t *sys) {
@@ -691,20 +696,20 @@ static uint32_t mmu_report_fault(system_t *sys, uint32_t vaddr, uint8_t acr,
          * that the displacement does not exceed the segment limit, and that
          * A = 1; failing the last is a virtual store interrupt. */
         cpu_raise_trap(sys, VECT_PAGE_FAULT, (vaddr & ~7u) | 1u);   /* cause 1: segment not available (sup29gs VSCAUSE) */
-        sys->cpu.acr_fault_kind = ACR_FAULT_NONE;
+        sys->cpu->acr_fault_kind = ACR_FAULT_NONE;
     } else if (seg_limit_units(displacement) > d->limit) {
         printf("[MMU] Bounds fault: displacement 0x%05X is past the 128-byte unit "
                "limit 0x%03X in segment %u (vaddr 0x%08X, access %d, PC 0x%08X, "
                "insn 0x%08X)\n", displacement, d->limit, segment, vaddr, (int)access,
-               sys->cpu.PC, sys->cpu.insn_addr);
+               sys->cpu->PC, sys->cpu->insn_addr);
         cpu_raise_trap(sys, VECT_PAGE_FAULT, (vaddr & ~7u) | 3u);   /* cause 3: beyond the segment limit */
-        sys->cpu.acr_fault_kind = ACR_FAULT_NONE;
+        sys->cpu->acr_fault_kind = ACR_FAULT_NONE;
     } else {
         /* PSD 4.2.2: permitted when the key is NOT LESS THAN the process ACR.
          * An instruction fetch has no key of its own; it needs only that the
          * code segment be readable, so it is reported as a read violation. */
         uint8_t key = descriptor_key(d, access);
-        sys->cpu.acr_fault_kind = (access == MEM_ACCESS_WRITE) ? ACR_FAULT_WRITE
+        sys->cpu->acr_fault_kind = (access == MEM_ACCESS_WRITE) ? ACR_FAULT_WRITE
                                                               : ACR_FAULT_READ;
         printf("[MMU] ACR violation: %s at ring %d, %s key %d < ACR "
                "(segment %u, vaddr 0x%08X)\n",
@@ -741,7 +746,7 @@ static uint32_t mmu_translate_impl(system_t *sys, uint32_t vaddr, uint8_t acr,
      * It is also above the top of the modelled store (max_memory_size is
      * 3.5 GB), where a read yields 0xFF and a write is dropped, so nothing
      * turns on the difference. */
-    if (sys->cpu.SSR & SSR_RAM) return vaddr;
+    if (sys->cpu->SSR & SSR_RAM) return vaddr;
 
 
     uint32_t segment     = (vaddr >> 18) & 0x3FFF;
@@ -813,13 +818,13 @@ static uint32_t mmu_translate_impl(system_t *sys, uint32_t vaddr, uint8_t acr,
     }
     sys->tlb_misses++;
 
-    segment_descriptor_t d;
+    segment_descriptor_t d; bool from_slave = false;
     {
         const unsigned vi = sys->current_vm_index % MAX_VM_TABLE;
         if (!g_slave) { g_slave = calloc((size_t)MAX_VM_TABLE * SLAVE_SEGS, sizeof *g_slave); g_slave_valid = calloc((size_t)MAX_VM_TABLE * SLAVE_SEGS, 1); }
         const size_t k = (size_t)vi * SLAVE_SEGS + (segment & (SLAVE_SEGS - 1u));
         if (g_slave_valid[k]) {
-            d = g_slave[k];
+            d = g_slave[k]; from_slave = true;
         }
         else {
             lst_read(sys, (int)sys->current_vm_index, segment, &d);
@@ -853,7 +858,16 @@ static uint32_t mmu_translate_impl(system_t *sys, uint32_t vaddr, uint8_t acr,
     {
         uint32_t desc_addr = stbr_entry_addr(sys, (int)sys->current_vm_index, segment);
         if (desc_addr == UINT32_MAX) desc_addr = slot;
-        mem_write_descriptor(sys, desc_addr, &d);
+        /* The hardware sets only the referenced / written bits in store.  A slave copy can be older than the table entry
+         * (the supervisor clears 'written' after a page-out, or remaps the segment), and writing the whole stale copy back
+         * undid that: a store was then never seen as a modification and the page was dropped. */
+        static int slave_old = -1; if (slave_old < 0) slave_old = getenv("VME_SLAVE_OLD") != NULL;
+        if (from_slave && !slave_old) {
+            uint32_t need = 0x20000000u | (access == MEM_ACCESS_WRITE ? 0x10000000u : 0u);
+            uint32_t w1 = mem_read32_phys(sys, desc_addr + 4u);
+            if ((w1 & need) != need) mem_write32_phys(sys, desc_addr + 4u, w1 | need);
+        } else
+            mem_write_descriptor(sys, desc_addr, &d);
     }
 
     /* A PAGED segment (EMAS: the local controller's stack, whose LST sits in its first page): the real address is a
@@ -866,10 +880,16 @@ static uint32_t mmu_translate_impl(system_t *sys, uint32_t vaddr, uint8_t acr,
         if (!(pte & 0x80000000u)) {
             if (!trap_on_fault) return ~0u;
             cpu_raise_trap(sys, VECT_PAGE_FAULT, (vaddr & ~7u) | 4u);   /* cause 4: page not available */
-            sys->cpu.acr_fault_kind = ACR_FAULT_NONE;
+            sys->cpu->acr_fault_kind = ACR_FAULT_NONE;
             return ~0u;
         }
-        uint32_t npte = pte | 0x20000000u | (access == MEM_ACCESS_WRITE ? 0x10000000u : 0u);
+        static int force_w = -1; if (force_w < 0) force_w = getenv("VME_FORCE_WRITTEN") != NULL;
+        if (access == MEM_ACCESS_WRITE && vaddr >= 0x400000u && vaddr < 0x420000u && getenv("VME_WATCH")) {
+            static unsigned cnt[32];
+            unsigned pg = (vaddr - 0x400000u) >> 12;
+            if (cnt[pg]++ < 2u) fprintf(stderr, "[WATCH] write va=%08X PC=%08X pte=%08X\n", vaddr, sys->cpu->PC, pte);
+        }
+        uint32_t npte = pte | 0x20000000u | ((access == MEM_ACCESS_WRITE || force_w) ? 0x10000000u : 0u);
         if (npte != pte) mem_write32_phys(sys, pte_addr, npte);
         return (pte & 0x0FFFFC00u) + (displacement & 0x3FFu);
     }

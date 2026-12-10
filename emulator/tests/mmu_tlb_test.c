@@ -44,7 +44,7 @@ static void check(bool ok, const char *what)
  * `type/size/flags byte | bound << 8` with those fields bit-reversed -- to the real one, so the
  * descriptors below keep their readable old spelling and the expected values stay as written. */
 /* The stack is in store: the item most recently pushed is the word below SF. */
-#define TOSV(s) mem_read32_phys((s), (s)->cpu.SF - 4u)
+#define TOSV(s) mem_read32_phys((s), (s)->cpu->SF - 4u)
 
 static uint32_t ED(uint32_t e)
 {
@@ -94,15 +94,15 @@ static system_t *make_system(void)
  * SSR block comment in vme.h. */
 static void img_grant_write(system_t *sys)
 {
-    sys->cpu.PSR |= (1u << PSR_PRIV_SHIFT);  /* PRIV, PSD bit 13 */
-    sys->cpu.SSR |= SSR_ISR | SSR_DGW;       /* ISR, DGW */
+    sys->cpu->PSR |= (1u << PSR_PRIV_SHIFT);  /* PRIV, PSD bit 13 */
+    sys->cpu->SSR |= SSR_ISR | SSR_DGW;       /* ISR, DGW */
 }
 
 /* The converse, so a test can show that each of the three is load-bearing. */
 static void img_revoke_write(system_t *sys)
 {
-    sys->cpu.PSR &= ~(1u << PSR_PRIV_SHIFT);
-    sys->cpu.SSR &= ~(SSR_ISR | SSR_DGW);
+    sys->cpu->PSR &= ~(1u << PSR_PRIV_SHIFT);
+    sys->cpu->SSR &= ~(SSR_ISR | SSR_DGW);
 }
 
 static void free_system(system_t *sys)
@@ -265,23 +265,23 @@ static void test_enforcement(void)
 
     /* The trapping variant must take the hardware trap, not fail quietly,
      * and must report which class of access was refused. */
-    sys->cpu.PSR &= ~PSR_PLI;
-    sys->cpu.acr_fault_kind = ACR_FAULT_NONE;
+    sys->cpu->PSR &= ~PSR_PLI;
+    sys->cpu->acr_fault_kind = ACR_FAULT_NONE;
     check_eq(mmu_translate_access(sys, VADDR(5, 0x200), 0, MEM_ACCESS_READ), TRANSLATE_FAULT,
              "trapping translate reports the fault");
-    check((sys->cpu.PSR & PSR_PLI) != 0, "bound fault sets the PLI flag");
-    check_eq(sys->cpu.acr_fault_kind, ACR_FAULT_NONE, "bound fault is not an ACR fault");
+    check((sys->cpu->PSR & PSR_PLI) != 0, "bound fault sets the PLI flag");
+    check_eq(sys->cpu->acr_fault_kind, ACR_FAULT_NONE, "bound fault is not an ACR fault");
 
-    sys->cpu.PSR &= ~PSR_PLI;
+    sys->cpu->PSR &= ~PSR_PLI;
     check_eq(mmu_translate_access(sys, VADDR(6, 0), 12, MEM_ACCESS_WRITE), TRANSLATE_FAULT,
              "trapping write above write_acr reports the fault");
-    check_eq(sys->cpu.acr_fault_kind, ACR_FAULT_WRITE, "write fault is classified as a write fault");
+    check_eq(sys->cpu->acr_fault_kind, ACR_FAULT_WRITE, "write fault is classified as a write fault");
     check_eq(cpu_get_acr(sys), ACR_RING_KERNEL, "the handler starts at ring 0");
 
-    sys->cpu.PSR &= ~PSR_PLI;
+    sys->cpu->PSR &= ~PSR_PLI;
     check_eq(mmu_translate_access(sys, VADDR(6, 0), 12, MEM_ACCESS_READ), TRANSLATE_FAULT,
              "trapping read above read_acr reports the fault");
-    check_eq(sys->cpu.acr_fault_kind, ACR_FAULT_READ, "read fault is classified as a read fault");
+    check_eq(sys->cpu->acr_fault_kind, ACR_FAULT_READ, "read fault is classified as a read fault");
     free_system(sys);
 }
 
@@ -360,13 +360,13 @@ static void test_real_addressing_mode(void)
      * there is no descriptor for it and it cannot translate. */
     const uint32_t SEG100 = 100u << 18;
 
-    sys->cpu.SSR = 0;
+    sys->cpu->SSR = 0;
     check_eq(mmu_translate_quiet(sys, SEG100, 0, MEM_ACCESS_READ), ~0u,
              "RAM = 0: an unmapped segment does not translate");
     check_eq(mmu_translate_quiet(sys, SEG100 + 0x40, 0, MEM_ACCESS_WRITE), ~0u,
              "...nor for a write");
 
-    sys->cpu.SSR = SSR_RAM;
+    sys->cpu->SSR = SSR_RAM;
     check_eq(mmu_translate_quiet(sys, SEG100, 0, MEM_ACCESS_READ), SEG100,
              "RAM = 1: the address IS the real address -- segment tables bypassed");
     check_eq(mmu_translate_quiet(sys, SEG100 + 0x40, 0, MEM_ACCESS_WRITE),
@@ -381,21 +381,21 @@ static void test_real_addressing_mode(void)
     /* And the bit drives EXECUTION, which is the part PSD 9.3 is about.  A HALT
      * word at that real address, PC pointed at it. */
     mem_write32_phys(sys, SEG100, cpu_extension_word(OP_HALT, 0, 0));
-    sys->cpu.halted = false;
-    sys->cpu.trap_depth = 0;
-    sys->cpu.PC = SEG100;
+    sys->cpu->halted = false;
+    sys->cpu->trap_depth = 0;
+    sys->cpu->PC = SEG100;
 
-    sys->cpu.SSR = 0;
+    sys->cpu->SSR = 0;
     cpu_step(sys);
-    check(sys->cpu.trap_depth > 0 && !sys->cpu.halted,
+    check(sys->cpu->trap_depth > 0 && !sys->cpu->halted,
           "RAM = 0: fetching from an unmapped segment faults instead of running");
 
-    sys->cpu.halted = false;
-    sys->cpu.trap_depth = 0;
-    sys->cpu.PC = SEG100;
-    sys->cpu.SSR = SSR_RAM;
+    sys->cpu->halted = false;
+    sys->cpu->trap_depth = 0;
+    sys->cpu->PC = SEG100;
+    sys->cpu->SSR = SSR_RAM;
     cpu_step(sys);
-    check(sys->cpu.halted,
+    check(sys->cpu->halted,
           "RAM = 1: the same PC fetches the real word there and executes it");
 
     free_system(sys);
@@ -498,22 +498,22 @@ static void test_privileged_opcodes(void)
     /* HALT is unprivileged: it stops the processor from any ring, so a user
      * program can end its own run. */
     cpu_set_acr(sys, 5);
-    sys->cpu.ACC = 0xC0FFEE;
+    sys->cpu->ACC = 0xC0FFEE;
     mem_write32_phys(sys, 0x00001800, ext_word(OP_HALT, 0, 0));
-    sys->cpu.PC = 0x00001800;
+    sys->cpu->PC = 0x00001800;
     cpu_step(sys);
-    check(sys->cpu.halted, "HALT at ring 5 stops the processor");
-    check_eq(sys->cpu.ACC, 0xC0FFEE, "HALT leaves ACC unmodified");
+    check(sys->cpu->halted, "HALT at ring 5 stops the processor");
+    check_eq(sys->cpu->ACC, 0xC0FFEE, "HALT leaves ACC unmodified");
 
     /* An unprivileged opcode still runs from a user ring. */
     system_t *sys2 = make_system();
     cpu_set_acr(sys2, 15);
     mem_write32_phys(sys2, 0x00001900, (0x78u << 24) | (3u << 23));  /* LD, primary k=3 */
-    sys2->cpu.PC = 0x00001900;
+    sys2->cpu->PC = 0x00001900;
     cpu_step(sys2);
-    check_eq(sys2->cpu.acr_fault_kind, ACR_FAULT_NONE,
+    check_eq(sys2->cpu->acr_fault_kind, ACR_FAULT_NONE,
              "an unprivileged opcode raises no ACR fault at ring 15");
-    check_eq(sys2->cpu.PC, 0x00001904, "an unprivileged opcode advances the PC");
+    check_eq(sys2->cpu->PC, 0x00001904, "an unprivileged opcode advances the PC");
     free_system(sys2);
     free_system(sys);
 }
@@ -523,23 +523,23 @@ static void test_privileged_opcodes(void)
 static void test_trap_frame(void)
 {
     system_t *sys = make_system();
-    uint32_t start_stack = sys->cpu.system_stack_ptr;
+    uint32_t start_stack = sys->cpu->system_stack_ptr;
 
-    sys->cpu.PSR = 0x00000000;   /* PSR first: ACR is PSD bits 8-11 = C bits 20-23 */
+    sys->cpu->PSR = 0x00000000;   /* PSR first: ACR is PSD bits 8-11 = C bits 20-23 */
     cpu_set_acr(sys, 9);                       /* a user process takes a fault */
-    sys->cpu.PC = 0x00002000;
-    sys->cpu.SP = 0x00003000;
-    sys->cpu.ACC = 0x11223344;
-    sys->cpu.B   = 0x55667788;
-    sys->cpu.DR  = 0x00001000;
-    sys->cpu.LNB = 0x00003100;
+    sys->cpu->PC = 0x00002000;
+    sys->cpu->SP = 0x00003000;
+    sys->cpu->ACC = 0x11223344;
+    sys->cpu->B   = 0x55667788;
+    sys->cpu->DR  = 0x00001000;
+    sys->cpu->LNB = 0x00003100;
 
     cpu_raise_trap(sys, VECT_ACR_VIOLATION, 0x00004000);
 
     /* The frame must record the ring we came from, not the ring the handler
      * runs at — otherwise a return could never drop privilege back. */
     check_eq(cpu_get_acr(sys), ACR_RING_KERNEL, "trap drops to ring 0");
-    check_eq(sys->cpu.system_stack_ptr, start_stack - TRAP_FRAME_SIZE,
+    check_eq(sys->cpu->system_stack_ptr, start_stack - TRAP_FRAME_SIZE,
              "the frame is taken from the top of the kernel stack");
     check_eq(mem_read32_phys(sys, start_stack - TRAP_FRAME_SIZE + TRAP_OFFSET_SSR_ACR) & 0xF,
              9, "the frame captured the offending ring before ACR was cleared");
@@ -552,48 +552,48 @@ static void test_trap_frame(void)
 
     /* IRET restores the whole context, including the ring. */
     mem_write32_phys(sys, 0x00005000, ext_word(OP_IRET, 0, 0));  /* IRET */
-    sys->cpu.PC = 0x00005000;
+    sys->cpu->PC = 0x00005000;
     cpu_step(sys);
 
-    check_eq(sys->cpu.PC, 0x00002000, "IRET restored the saved PC");
+    check_eq(sys->cpu->PC, 0x00002000, "IRET restored the saved PC");
     check_eq(cpu_get_acr(sys), 9, "IRET dropped back to the saved ring");
-    check_eq(sys->cpu.ACC, 0x11223344, "IRET restored ACC");
-    check_eq(sys->cpu.B, 0x55667788, "IRET restored B");
-    check_eq(sys->cpu.DR, 0x00001000, "IRET restored DR");
-    check_eq(sys->cpu.SP, 0x00003000, "IRET restored the user stack pointer");
-    check_eq(sys->cpu.system_stack_ptr, start_stack, "IRET popped the kernel stack");
-    check_eq(sys->cpu.PSR & PSR_PLI, 0, "IRET cleared the PLI flag");
+    check_eq(sys->cpu->ACC, 0x11223344, "IRET restored ACC");
+    check_eq(sys->cpu->B, 0x55667788, "IRET restored B");
+    check_eq(sys->cpu->DR, 0x00001000, "IRET restored DR");
+    check_eq(sys->cpu->SP, 0x00003000, "IRET restored the user stack pointer");
+    check_eq(sys->cpu->system_stack_ptr, start_stack, "IRET popped the kernel stack");
+    check_eq(sys->cpu->PSR & PSR_PLI, 0, "IRET cleared the PLI flag");
     free_system(sys);
 }
 
 static void test_nested_trap(void)
 {
     system_t *sys = make_system();
-    uint32_t start_stack = sys->cpu.system_stack_ptr;
+    uint32_t start_stack = sys->cpu->system_stack_ptr;
 
     /* A kernel trap taken while already handling a user trap must not
      * overwrite the first frame, and two IRETs must unwind both. */
     cpu_set_acr(sys, 12);
-    sys->cpu.PC  = 0x00002000;
+    sys->cpu->PC  = 0x00002000;
     cpu_raise_trap(sys, VECT_PAGE_FAULT, 0x00001111);
-    check_eq(sys->cpu.system_stack_ptr, start_stack - TRAP_FRAME_SIZE, "first frame pushed");
+    check_eq(sys->cpu->system_stack_ptr, start_stack - TRAP_FRAME_SIZE, "first frame pushed");
 
-    sys->cpu.PC = 0x00002040;
+    sys->cpu->PC = 0x00002040;
     cpu_raise_trap(sys, VECT_ACR_VIOLATION, 0x00002222);
-    check_eq(sys->cpu.system_stack_ptr, start_stack - 2 * TRAP_FRAME_SIZE, "second frame stacked above it");
+    check_eq(sys->cpu->system_stack_ptr, start_stack - 2 * TRAP_FRAME_SIZE, "second frame stacked above it");
 
     mem_write32_phys(sys, 0x00005000, ext_word(OP_IRET, 0, 0));
-    sys->cpu.PC = 0x00005000;
+    sys->cpu->PC = 0x00005000;
     cpu_step(sys);
-    check_eq(sys->cpu.PC, 0x00002040, "first IRET unwound the inner frame");
+    check_eq(sys->cpu->PC, 0x00002040, "first IRET unwound the inner frame");
     check_eq(cpu_get_acr(sys), ACR_RING_KERNEL, "the inner frame was raised from the kernel ring");
-    check_eq(sys->cpu.system_stack_ptr, start_stack - TRAP_FRAME_SIZE, "stack unwound one frame");
+    check_eq(sys->cpu->system_stack_ptr, start_stack - TRAP_FRAME_SIZE, "stack unwound one frame");
 
-    sys->cpu.PC = 0x00005000;
+    sys->cpu->PC = 0x00005000;
     cpu_step(sys);
-    check_eq(sys->cpu.PC, 0x00002000, "second IRET unwound the outer frame");
+    check_eq(sys->cpu->PC, 0x00002000, "second IRET unwound the outer frame");
     check_eq(cpu_get_acr(sys), 12, "the outer frame restored the user ring");
-    check_eq(sys->cpu.system_stack_ptr, start_stack, "kernel stack fully unwound");
+    check_eq(sys->cpu->system_stack_ptr, start_stack, "kernel stack fully unwound");
     free_system(sys);
 }
 
@@ -1042,7 +1042,7 @@ static void test_opcode_audit(void)
 static void test_psr_layout(void)
 {
     system_t *sys = make_system();
-    sys->cpu.PSR = 0;
+    sys->cpu->PSR = 0;
 
     for (uint8_t ring = 0; ring < 16; ring++) {
         cpu_set_acr(sys, ring);
@@ -1052,9 +1052,9 @@ static void test_psr_layout(void)
      * else.  It used to be checked as C bits 8-11, which is the mirror, and the mask
      * was built from that literal so it could not catch the error. */
     cpu_set_acr(sys, 0xA);
-    check_eq((uint32_t)(sys->cpu.PSR & ~((uint32_t)PSR_ACR_MASK << PSR_ACR_SHIFT)), 0u,
+    check_eq((uint32_t)(sys->cpu->PSR & ~((uint32_t)PSR_ACR_MASK << PSR_ACR_SHIFT)), 0u,
              "setting the ACR disturbs no other PSR bit");
-    check_eq((sys->cpu.PSR >> PSR_ACR_SHIFT) & PSR_ACR_MASK, 0xA,
+    check_eq((sys->cpu->PSR >> PSR_ACR_SHIFT) & PSR_ACR_MASK, 0xA,
              "the ACR occupies PSD bits 8-11, which is C bits 20-23");
 
     /* Every field at its C position, and -- the point of the test -- each one
@@ -1065,39 +1065,39 @@ static void test_psr_layout(void)
      *   stboot1s.asm:20    WORD X'0004FF02'   * PSR - ACR=0,PSR=PRIV,PM=FF,ACS=2
      *   chop22bs.imp:1705  REGS_PSR=X'0014FF01'  ! PRIV=1,ACS=1,ACR=1
      */
-    sys->cpu.PSR = 0x0004FF02u;
+    sys->cpu->PSR = 0x0004FF02u;
     check_eq(cpu_get_acr(sys), 0, "stboot's PSR word: ACR = 0");
-    check_eq((sys->cpu.PSR >> PSR_PRIV_SHIFT) & PSR_PRIV_MASK, 1,
+    check_eq((sys->cpu->PSR >> PSR_PRIV_SHIFT) & PSR_PRIV_MASK, 1,
              "stboot's PSR word: PRIV set");
-    check_eq((sys->cpu.PSR >> PSR_PM_SHIFT) & PSR_PM_MASK, 0xFF,
+    check_eq((sys->cpu->PSR >> PSR_PM_SHIFT) & PSR_PM_MASK, 0xFF,
              "stboot's PSR word: PM = FF");
     check_eq(cpu_get_acs(sys), 2, "stboot's PSR word: ACS = 2");
 
-    sys->cpu.PSR = 0x0014FF01u;
+    sys->cpu->PSR = 0x0014FF01u;
     check_eq(cpu_get_acr(sys), 1, "the supervisor's PSR word: ACR = 1");
-    check_eq((sys->cpu.PSR >> PSR_PRIV_SHIFT) & PSR_PRIV_MASK, 1,
+    check_eq((sys->cpu->PSR >> PSR_PRIV_SHIFT) & PSR_PRIV_MASK, 1,
              "the supervisor's PSR word: PRIV set");
     check_eq(cpu_get_acs(sys), 1, "the supervisor's PSR word: ACS = 1");
 
     /* And each field in isolation, at its C bit. */
-    sys->cpu.PSR = 0;
-    sys->cpu.PSR |= PSR_OV;
-    check_eq(sys->cpu.PSR, 1u << 17, "OV is PSD bit 14, which is C bit 17");
-    sys->cpu.PSR = 0;
-    sys->cpu.PSR |= PSR_EMULATE;
-    check_eq(sys->cpu.PSR, 1u << 16, "E is PSD bit 15, which is C bit 16");
-    sys->cpu.PSR = 0;
-    sys->cpu.PSR |= PSR_D;
-    check_eq(sys->cpu.PSR, 1u << 19, "D is PSD bit 12, which is C bit 19");
-    sys->cpu.PSR = 0;
-    sys->cpu.PSR |= (PSR_PM_MASK << PSR_PM_SHIFT);
-    check_eq(sys->cpu.PSR, 0x0000FF00u, "PM is PSD bits 16-23, which is C bits 8-15");
-    sys->cpu.PSR = 0;
-    sys->cpu.PSR |= (3u << PSR_CC_SHIFT);
-    check_eq(sys->cpu.PSR, 3u << 2, "CC is PSD bits 28-29, which is C bits 2-3");
-    sys->cpu.PSR = 0;
-    sys->cpu.PSR |= (2u << PSR_ACS_SHIFT);
-    check_eq(sys->cpu.PSR, 2u, "ACS is PSD bits 30-31, which is C bits 0-1");
+    sys->cpu->PSR = 0;
+    sys->cpu->PSR |= PSR_OV;
+    check_eq(sys->cpu->PSR, 1u << 17, "OV is PSD bit 14, which is C bit 17");
+    sys->cpu->PSR = 0;
+    sys->cpu->PSR |= PSR_EMULATE;
+    check_eq(sys->cpu->PSR, 1u << 16, "E is PSD bit 15, which is C bit 16");
+    sys->cpu->PSR = 0;
+    sys->cpu->PSR |= PSR_D;
+    check_eq(sys->cpu->PSR, 1u << 19, "D is PSD bit 12, which is C bit 19");
+    sys->cpu->PSR = 0;
+    sys->cpu->PSR |= (PSR_PM_MASK << PSR_PM_SHIFT);
+    check_eq(sys->cpu->PSR, 0x0000FF00u, "PM is PSD bits 16-23, which is C bits 8-15");
+    sys->cpu->PSR = 0;
+    sys->cpu->PSR |= (3u << PSR_CC_SHIFT);
+    check_eq(sys->cpu->PSR, 3u << 2, "CC is PSD bits 28-29, which is C bits 2-3");
+    sys->cpu->PSR = 0;
+    sys->cpu->PSR |= (2u << PSR_ACS_SHIFT);
+    check_eq(sys->cpu->PSR, 2u, "ACS is PSD bits 30-31, which is C bits 0-1");
 
     /* PSR_PLI is this emulator's own marker and lives in the reserved field, PSD
      * bits 24-27 = C bits 4-7, so it must not collide with a real field. */
@@ -1125,11 +1125,11 @@ static void test_acs_encoding(void)
                  "ACS maps to the documented accumulator width");
     }
     /* The field is PSR bits 30-31, so it must not disturb the CCR at 28-29. */
-    sys->cpu.PSR = 0;
+    sys->cpu->PSR = 0;
     cpu_set_acs(sys, 2);
-    check_eq((sys->cpu.PSR >> PSR_CC_SHIFT) & PSR_CC_MASK, 0,
+    check_eq((sys->cpu->PSR >> PSR_CC_SHIFT) & PSR_CC_MASK, 0,
              "the ACS shares no bits with the CCR");
-    check_eq(sys->cpu.PSR, 2u << PSR_ACS_SHIFT,
+    check_eq(sys->cpu->PSR, 2u << PSR_ACS_SHIFT,
              "ACS is PSD bits 30-31, which is C bits 0-1");
     free_system(sys);
 }
@@ -1164,15 +1164,15 @@ static void test_operand_address_forms(void)
     #define LB_FORM(kd) ((((uint32_t)(OP_LB >> 1)) << 25) | (3u << 23) | (0u << 21) \
                           | ((uint32_t)(kd) << 18) | nscale((uint32_t)(kd),N))
 
-    sys->cpu.LNB = LNB;
-    sys->cpu.XNB = XNB;
+    sys->cpu->LNB = LNB;
+    sys->cpu->XNB = XNB;
 
     /* A store with the (LNB+N) form must land at LNB+N and NOT at n. */
-    sys->cpu.ACC = 0x0BADC0DE;
+    sys->cpu->ACC = 0x0BADC0DE;
     mem_write32_phys(sys, LNB + N, 0);
     mem_write32_phys(sys, N, 0x11111111);
     mem_write32_phys(sys, 0x00005000, ST_FORM(2));
-    sys->cpu.PC = 0x00005000;
+    sys->cpu->PC = 0x00005000;
     cpu_step(sys);
     check_eq(mem_read32_phys(sys, LNB + N), 0x0BADC0DE,
              "ST (LNB+N) stores at LNB+N");
@@ -1180,21 +1180,21 @@ static void test_operand_address_forms(void)
              "ST (LNB+N) does not store at the bare n");
 
     /* ...and a load of the same form reads it back, rather than returning N. */
-    sys->cpu.B = 0;
+    sys->cpu->B = 0;
     mem_write32_phys(sys, 0x00005010, LB_FORM(2));
-    sys->cpu.PC = 0x00005010;
+    sys->cpu->PC = 0x00005010;
     cpu_step(sys);
-    check_eq(sys->cpu.B, 0x0BADC0DE, "LB (LNB+N) loads from LNB+N");
+    check_eq(sys->cpu->B, 0x0BADC0DE, "LB (LNB+N) loads from LNB+N");
 
     /* The XNB form must use XNB, not LNB: the two differ here, so a decoder
      * that ignored k" would read back the wrong word. */
     mem_write32_phys(sys, XNB + N, 0x0C0FFEE0);
     mem_write32_phys(sys, LNB + N, 0x0BADC0DE);
-    sys->cpu.B = 0;
+    sys->cpu->B = 0;
     mem_write32_phys(sys, 0x00005020, LB_FORM(3));
-    sys->cpu.PC = 0x00005020;
+    sys->cpu->PC = 0x00005020;
     cpu_step(sys);
-    check_eq(sys->cpu.B, 0x0C0FFEE0, "LB (XNB+N) loads from XNB+N");
+    check_eq(sys->cpu->B, 0x0C0FFEE0, "LB (XNB+N) loads from XNB+N");
 
     /* k"=0 IS the literal form and it loads a VALUE, not the contents of some
      * address.
@@ -1222,11 +1222,11 @@ static void test_operand_address_forms(void)
      * 0x11111111, so the two cannot be confused. */
     mem_write32_phys(sys, N, 0x11111111);
     mem_write32_phys(sys, LNB + N, 0x0BADC0DE);
-    sys->cpu.B = 0;
+    sys->cpu->B = 0;
     mem_write32_phys(sys, 0x00005030, LB_FORM(0));
-    sys->cpu.PC = 0x00005030;
+    sys->cpu->PC = 0x00005030;
     cpu_step(sys);
-    check_eq(sys->cpu.B, N,
+    check_eq(sys->cpu->B, N,
              "LB with k\"=0 loads the literal VALUE N, not the contents of "
              "address N and not LNB+N");
 
@@ -1234,7 +1234,7 @@ static void test_operand_address_forms(void)
      * read no memory at all before.  Its destination is the ACC (SFL.md 5.2
      * "ACS' = 32, ACC' = OP,..,.."), and it is the opcode that says so.
      *
-     * This check used to read `check_eq(sys->cpu.SF, 0x0BADC0DE, ...)`, on the
+     * This check used to read `check_eq(sys->cpu->SF, 0x0BADC0DE, ...)`, on the
      * stated grounds that "its destination is the spare register field, which
      * for k"=2 is 8, i.e. SF".  There is no such field: a 32-bit function is
      * function 7 | k 2 | k' 2 | k" 3 | N 18, which is 32 bits exactly, so bits
@@ -1243,25 +1243,25 @@ static void test_operand_address_forms(void)
      * accumulator into SF.  The test recorded the defect as expected behaviour,
      * which is why it passed while the bootstrap could not have worked; see
      * test_no_register_field() for the replacement coverage. */
-    sys->cpu.ACC = 0; sys->cpu.SF = 0;
+    sys->cpu->ACC = 0; sys->cpu->SF = 0;
     mem_write32_phys(sys, LNB + N, 0x0BADC0DE);
     mem_write32_phys(sys, 0x00005040,
                      ((OP_LSS >> 1) << 25) | (3u << 23) | (0u << 21)
                      | (2u << 18) | ((N)>>2));
-    sys->cpu.PC = 0x00005040;
+    sys->cpu->PC = 0x00005040;
     cpu_step(sys);
-    check_eq(sys->cpu.ACC, 0x0BADC0DE, "LSS (LNB+N) loads the store into the ACC");
-    check_eq(sys->cpu.SF, 0, "LSS (LNB+N) leaves SF alone");
+    check_eq(sys->cpu->ACC, 0x0BADC0DE, "LSS (LNB+N) loads the store into the ACC");
+    check_eq(sys->cpu->SF, 0, "LSS (LNB+N) leaves SF alone");
 
     /* And the literal form of LSS loads a value instead of reading the store. */
-    sys->cpu.ACC = 0;
+    sys->cpu->ACC = 0;
     mem_write32_phys(sys, N, 0x11111111);
     mem_write32_phys(sys, 0x00005050,
                      ((OP_LSS >> 1) << 25) | (3u << 23) | (0u << 21)
                      | (0u << 18) | N);
-    sys->cpu.PC = 0x00005050;
+    sys->cpu->PC = 0x00005050;
     cpu_step(sys);
-    check_eq(sys->cpu.ACC, N, "LSS with k\"=0 loads the literal N, not memory");
+    check_eq(sys->cpu->ACC, N, "LSS with k\"=0 loads the literal N, not memory");
     #undef ST_FORM
     #undef LB_FORM
 }
@@ -1279,24 +1279,24 @@ static void test_is_location_b_form(void)
     system_t *sys = make_system();
     uint32_t addr = 0;
 
-    sys->cpu.insn_type = 1u;   /* INSN_TYPE_PRIMARY -- the enum is private to cpu.c */
-    sys->cpu.B = 0x00002000u;
+    sys->cpu->insn_type = 1u;   /* INSN_TYPE_PRIMARY -- the enum is private to cpu.c */
+    sys->cpu->B = 0x00002000u;
     check_eq((int)cpu_decode_operand(sys, 0x49FC0000u, 3u, 7u, &addr),
              (int)ADDR_B_ITEM,
              "(0+%B) names the location at the address B holds, not ((DR+B))");
     check_eq(addr, 0x00002000u, "the decode returns B itself");
-    check(!sys->cpu.is_operand_valid,
+    check(!sys->cpu->is_operand_valid,
           "it is an ordinary store operand, not an image-store one");
 
     /* ...and ST through it writes store at that address. */
-    sys->cpu.ACC = 0x0014FF01u;
-    sys->cpu.PC  = 0x00005000u;
-    sys->cpu.trap_depth = 0;
+    sys->cpu->ACC = 0x0014FF01u;
+    sys->cpu->PC  = 0x00005000u;
+    sys->cpu->trap_depth = 0;
     mem_write32_phys(sys, 0x00005000, 0x49FC0000u);   /* ST (0+%B) */
     cpu_step(sys);
     check_eq(mem_read32_phys(sys, 0x00002000), 0x0014FF01u,
              "ST (0+%B) writes the store location B holds");
-    check_eq(sys->cpu.trap_depth, 0u, "and takes no program error");
+    check_eq(sys->cpu->trap_depth, 0u, "and takes no program error");
     free_system(sys);
 }
 
@@ -1351,11 +1351,11 @@ static void test_jcc_condition_mask(void)
         { 2u, 0x0u, 0, "mask 0 never branches even at CC 2" },
     };
     for (size_t i = 0; i < sizeof cases / sizeof cases[0]; i++) {
-        sys->cpu.cc = cases[i].cc;
+        sys->cpu->cc = cases[i].cc;
         mem_write32_phys(sys, BASE, JCC_AT(BASE, cases[i].mask));
-        sys->cpu.PC = BASE;
+        sys->cpu->PC = BASE;
         cpu_step(sys);
-        check_eq(sys->cpu.PC, cases[i].taken ? TGT : BASE + 4, cases[i].what);
+        check_eq(sys->cpu->PC, cases[i].taken ? TGT : BASE + 4, cases[i].what);
     }
 
     /* ICP must set CC to 0/1/2 for equal/less/greater, which is what makes
@@ -1367,24 +1367,24 @@ static void test_jcc_condition_mask(void)
      * Cast to uint32_t, which is the whole fix: the bits produced are the ones
      * that were always intended. */
     #define ICP_AT(n) ((((uint32_t)(OP_ICP >> 1)) << 25) | (3u << 23) | (0u << 21) | (0u << 18) | (n))
-    sys->cpu.ACC = 5; sys->cpu.cc = 0xFF;
-    mem_write32_phys(sys, BASE, ICP_AT(5)); sys->cpu.PC = BASE; cpu_step(sys);
-    check_eq(sys->cpu.cc, 0, "ICP sets CC 0 when ACC = operand");
-    sys->cpu.ACC = 4;
-    mem_write32_phys(sys, BASE, ICP_AT(5)); sys->cpu.PC = BASE; cpu_step(sys);
-    check_eq(sys->cpu.cc, 1, "ICP sets CC 1 when ACC < operand");
-    sys->cpu.ACC = 6;
-    mem_write32_phys(sys, BASE, ICP_AT(5)); sys->cpu.PC = BASE; cpu_step(sys);
-    check_eq(sys->cpu.cc, 2, "ICP sets CC 2 when ACC > operand");
+    sys->cpu->ACC = 5; sys->cpu->cc = 0xFF;
+    mem_write32_phys(sys, BASE, ICP_AT(5)); sys->cpu->PC = BASE; cpu_step(sys);
+    check_eq(sys->cpu->cc, 0, "ICP sets CC 0 when ACC = operand");
+    sys->cpu->ACC = 4;
+    mem_write32_phys(sys, BASE, ICP_AT(5)); sys->cpu->PC = BASE; cpu_step(sys);
+    check_eq(sys->cpu->cc, 1, "ICP sets CC 1 when ACC < operand");
+    sys->cpu->ACC = 6;
+    mem_write32_phys(sys, BASE, ICP_AT(5)); sys->cpu->PC = BASE; cpu_step(sys);
+    check_eq(sys->cpu->cc, 2, "ICP sets CC 2 when ACC > operand");
 
     /* UCP compares unsigned, so 4 vs 5 is still less. */
     #define UCP_AT(n) ((((uint32_t)(OP_UCP >> 1)) << 25) | (3u << 23) | (0u << 21) | (0u << 18) | (n))
-    sys->cpu.ACC = 4; sys->cpu.cc = 0xFF;
-    mem_write32_phys(sys, BASE, UCP_AT(5)); sys->cpu.PC = BASE; cpu_step(sys);
-    check_eq(sys->cpu.cc, 1, "UCP sets CC 1 when ACC < operand");
-    sys->cpu.ACC = 6;
-    mem_write32_phys(sys, BASE, UCP_AT(5)); sys->cpu.PC = BASE; cpu_step(sys);
-    check_eq(sys->cpu.cc, 2, "UCP sets CC 2 when ACC > operand");
+    sys->cpu->ACC = 4; sys->cpu->cc = 0xFF;
+    mem_write32_phys(sys, BASE, UCP_AT(5)); sys->cpu->PC = BASE; cpu_step(sys);
+    check_eq(sys->cpu->cc, 1, "UCP sets CC 1 when ACC < operand");
+    sys->cpu->ACC = 6;
+    mem_write32_phys(sys, BASE, UCP_AT(5)); sys->cpu->PC = BASE; cpu_step(sys);
+    check_eq(sys->cpu->cc, 2, "UCP sets CC 2 when ACC > operand");
 
     #undef JCC_AT
     #undef ICP_AT
@@ -1443,26 +1443,26 @@ static void test_jat_jaf_register_tests(void)
     };
 
     for (size_t i = 0; i < sizeof cases / sizeof cases[0]; i++) {
-        sys->cpu.ACC = (uint32_t)cases[i].acc;
-        sys->cpu.B = cases[i].b;
-        sys->cpu.DR = cases[i].dr;
-        sys->cpu.cc = 0;
+        sys->cpu->ACC = (uint32_t)cases[i].acc;
+        sys->cpu->B = cases[i].b;
+        sys->cpu->DR = cases[i].dr;
+        sys->cpu->cc = 0;
         mem_write32_phys(sys, BASE, JUMP_AT(BASE, cases[i].code, cases[i].mask));
-        sys->cpu.PC = BASE;
+        sys->cpu->PC = BASE;
         cpu_step(sys);
-        check_eq(sys->cpu.PC, cases[i].expect_taken ? TGT : BASE + 4, cases[i].what);
+        check_eq(sys->cpu->PC, cases[i].expect_taken ? TGT : BASE + 4, cases[i].what);
     }
 
     /* OV set, mask F. */
-    sys->cpu.ACC = 0; sys->cpu.B = 0;
-    sys->cpu.PSR &= ~(uint32_t)PSR_OV;
+    sys->cpu->ACC = 0; sys->cpu->B = 0;
+    sys->cpu->PSR &= ~(uint32_t)PSR_OV;
     mem_write32_phys(sys, BASE, JUMP_AT(BASE, OP_JAT, 0xF));
-    sys->cpu.PC = BASE; cpu_step(sys);
-    check_eq(sys->cpu.PC, BASE + 4, "JAT F (OV set) not taken when OV is clear");
-    sys->cpu.PSR |= PSR_OV;
+    sys->cpu->PC = BASE; cpu_step(sys);
+    check_eq(sys->cpu->PC, BASE + 4, "JAT F (OV set) not taken when OV is clear");
+    sys->cpu->PSR |= PSR_OV;
     mem_write32_phys(sys, BASE, JUMP_AT(BASE, OP_JAT, 0xF));
-    sys->cpu.PC = BASE; cpu_step(sys);
-    check_eq(sys->cpu.PC, TGT, "JAT F (OV set) taken when OV is set");
+    sys->cpu->PC = BASE; cpu_step(sys);
+    check_eq(sys->cpu->PC, TGT, "JAT F (OV set) taken when OV is set");
 
     #undef JUMP_AT
 }
@@ -1531,7 +1531,7 @@ static void test_sfl_assembler_label_bounds(void)
         snprintf(what, sizeof what,
                  "a %zu-character label leaves PC at 0 (it must not overrun "
                  "sym_t.name into pc or an adjacent symbol)", lens[n]);
-        check_eq(sys->cpu.PC, 0, what);
+        check_eq(sys->cpu->PC, 0, what);
         free(sys);
     }
     unlink(path);
@@ -1615,54 +1615,54 @@ static void test_18bit_n_field(void)
     const uint32_t pc = 0x00001800;
 
     /* IAD $'1FFFF' -- the control, and it already worked. */
-    sys->cpu.ACC = 0;
+    sys->cpu->ACC = 0;
     mem_write32_phys(sys, pc, 0xE181FFFFu);
-    sys->cpu.PC = pc; cpu_step(sys);
-    check_eq(sys->cpu.ACC, 0x1FFFFu,
+    sys->cpu->PC = pc; cpu_step(sys);
+    check_eq(sys->cpu->ACC, 0x1FFFFu,
              "IAD with an 18-bit literal of 0x1FFFF adds all 18 bits");
 
     /* ISB -1, N = 0x3FFFF -- the other control, via arith_operand. */
-    sys->cpu.ACC = 0;
+    sys->cpu->ACC = 0;
     mem_write32_phys(sys, pc, 0xE383FFFFu);
-    sys->cpu.PC = pc; cpu_step(sys);
-    check_eq(sys->cpu.ACC, 1u,
+    sys->cpu->PC = pc; cpu_step(sys);
+    check_eq(sys->cpu->ACC, 1u,
              "ISB with the 18-bit literal -1 subtracts -1, not 65535");
 
     /* IDV $'1FFFF'.  0x10000 / 131071 is 0 and 0x10000 / 65535 is 1, so the two
      * readings of the operand cannot both be satisfied. */
-    sys->cpu.ACC = 0x00010000u;
+    sys->cpu->ACC = 0x00010000u;
     mem_write32_phys(sys, pc, 0xAB81FFFFu);
-    sys->cpu.PC = pc; cpu_step(sys);
-    check_eq(sys->cpu.ACC, 0u,
+    sys->cpu->PC = pc; cpu_step(sys);
+    check_eq(sys->cpu->ACC, 0u,
              "IDV with an 18-bit literal of 0x1FFFF divides by 131071, not 65535");
 
     /* IDV -1: the silent one.  A divisor that is its own positive counterpart
      * returns a plausible number rather than an obvious one. */
-    sys->cpu.ACC = 1000;
+    sys->cpu->ACC = 1000;
     mem_write32_phys(sys, pc, 0xAB83FFFFu);
-    sys->cpu.PC = pc; cpu_step(sys);
-    check_eq(sys->cpu.ACC, (uint32_t)-1000,
+    sys->cpu->PC = pc; cpu_step(sys);
+    check_eq(sys->cpu->ACC, (uint32_t)-1000,
              "IDV with the 18-bit literal -1 divides by -1, not 65535");
 
     /* IRDV -1: x % -1 is 0 for every x, and 65535 gave a nonzero remainder. */
-    sys->cpu.ACC = 1000;
+    sys->cpu->ACC = 1000;
     mem_write32_phys(sys, pc, 0xAD83FFFFu);   /* card 0xAC, k = 3 */
-    sys->cpu.PC = pc; cpu_step(sys);
-    check_eq(sys->cpu.ACC, 0u,
+    sys->cpu->PC = pc; cpu_step(sys);
+    check_eq(sys->cpu->ACC, 0u,
              "IRDV with the 18-bit literal -1 is a zero remainder");
 
     /* A zero divisor is a program error (PSD 2.5.1 7.4.2.4).  Masked by program mask bit 4, the instruction does
      * nothing and completes. */
-    sys->cpu.PSR |= 0x08u << PSR_PM_SHIFT;
-    sys->cpu.ACC = 0x1234;
+    sys->cpu->PSR |= 0x08u << PSR_PM_SHIFT;
+    sys->cpu->ACC = 0x1234;
     mem_write32_phys(sys, pc, 0xAB800000u);   /* IDV 0 */
-    sys->cpu.PC = pc; cpu_step(sys);
-    check_eq(sys->cpu.ACC, 0x1234u,
+    sys->cpu->PC = pc; cpu_step(sys);
+    check_eq(sys->cpu->ACC, 0x1234u,
              "masked IDV by zero leaves ACC alone and completes");
-    check_eq(sys->cpu.PC, pc + 4, "masked IDV by zero advances PC");
-    sys->cpu.PSR &= ~(0x08u << PSR_PM_SHIFT);
-    sys->cpu.PC = pc; cpu_step(sys);
-    check(sys->cpu.PC != pc + 4, "unmasked IDV by zero does not just carry on");
+    check_eq(sys->cpu->PC, pc + 4, "masked IDV by zero advances PC");
+    sys->cpu->PSR &= ~(0x08u << PSR_PM_SHIFT);
+    sys->cpu->PC = pc; cpu_step(sys);
+    check(sys->cpu->PC != pc + 4, "unmasked IDV by zero does not just carry on");
 }
 
 /* The rest of the value-operand handlers.
@@ -1697,44 +1697,44 @@ static void test_value_operand_handlers(void)
      * UAD USB URSB UCP zero-extends, following the UAD witness (see test_logical_literal_is_zero_extended and
      * arith_operand_wide_unsigned in cpu.c): stboot1s adds the relocation constant
      * X'3E000', whose bit 17 is set, and only a zero-extended literal adds it. */
-    sys->cpu.ACC = 0x12345678u;
+    sys->cpu->ACC = 0x12345678u;
     mem_write32_phys(sys, pc, 0x8B83FFFFu);
-    sys->cpu.PC = pc; cpu_step(sys);
-    check_eq(sys->cpu.ACC, 0x12345678u,
+    sys->cpu->PC = pc; cpu_step(sys);
+    check_eq(sys->cpu->ACC, 0x12345678u,
              "AND with an 18-bit -1 is the identity: the literal is sign-extended (imp8004 compiles `x&X'FFFF0000'` as "
              "AND X'30000', whose mask must be 0xFFFF0000)");
 
-    sys->cpu.ACC = 0x00001234u;
+    sys->cpu->ACC = 0x00001234u;
     mem_write32_phys(sys, pc, 0x8D83FFFFu);
-    sys->cpu.PC = pc; cpu_step(sys);
-    check_eq(sys->cpu.ACC, 0xFFFFFFFFu,
+    sys->cpu->PC = pc; cpu_step(sys);
+    check_eq(sys->cpu->ACC, 0xFFFFFFFFu,
              "OR with an 18-bit -1 sets every bit: the literal is sign-extended");
 
-    sys->cpu.ACC = 0x00000000u;
+    sys->cpu->ACC = 0x00000000u;
     mem_write32_phys(sys, pc, 0x8F83FFFFu);
-    sys->cpu.PC = pc; cpu_step(sys);
-    check_eq(sys->cpu.ACC, 0xFFFFFFFFu, "NEQ with an 18-bit -1 complements every bit: the literal is sign-extended");
+    sys->cpu->PC = pc; cpu_step(sys);
+    check_eq(sys->cpu->ACC, 0xFFFFFFFFu, "NEQ with an 18-bit -1 complements every bit: the literal is sign-extended");
 
-    sys->cpu.ACC = 0x00000005u;
+    sys->cpu->ACC = 0x00000005u;
     mem_write32_phys(sys, pc, 0xEB83FFFFu);
-    sys->cpu.PC = pc; cpu_step(sys);
-    check_eq(sys->cpu.ACC, 0xFFFFFFFBu, "IMY with an 18-bit -1 negates");
+    sys->cpu->PC = pc; cpu_step(sys);
+    check_eq(sys->cpu->ACC, 0xFFFFFFFBu, "IMY with an 18-bit -1 negates");
 
     /* URSB is the unsigned REVERSE subtract: the operand minus ACC, and the
      * operand is the zero-extended literal 0x3FFFF. */
-    sys->cpu.ACC = 0;
+    sys->cpu->ACC = 0;
     mem_write32_phys(sys, pc, 0xC583FFFFu);
-    sys->cpu.PC = pc; cpu_step(sys);
-    check_eq(sys->cpu.ACC, 0x0003FFFFu,
+    sys->cpu->PC = pc; cpu_step(sys);
+    check_eq(sys->cpu->ACC, 0x0003FFFFu,
              "URSB with an 18-bit -1 is 0x3FFFF minus ACC");
 
     /* IRDV is REVERSE divide -- operand / ACC -- not ACC / operand and not a
      * remainder.  -1 / 2 truncates to 0; the raw 16-bit operand gave
      * 65535 / 2 = 32767, so this distinguishes all three readings. */
-    sys->cpu.ACC = 2;
+    sys->cpu->ACC = 2;
     mem_write32_phys(sys, pc, 0xAD83FFFFu);
-    sys->cpu.PC = pc; cpu_step(sys);
-    check_eq(sys->cpu.ACC, 0u,
+    sys->cpu->PC = pc; cpu_step(sys);
+    check_eq(sys->cpu->ACC, 0u,
              "IRDV with an 18-bit -1 divides the OPERAND by ACC, not the reverse");
 
     /* UCP: unsigned.  No single ACC distinguishes all three readings of 0x1FFFF
@@ -1750,18 +1750,18 @@ static void test_value_operand_handlers(void)
      *   correct reading says "greater" and a sign-extended -1 says "less".
      *   This is the case that fails if arith_operand() is used here.
      */
-    sys->cpu.ACC = 0x00018000u;
-    sys->cpu.cc = 0xFF;
+    sys->cpu->ACC = 0x00018000u;
+    sys->cpu->cc = 0xFF;
     mem_write32_phys(sys, pc, 0xC781FFFFu);
-    sys->cpu.PC = pc; cpu_step(sys);
-    check_eq(sys->cpu.cc, 1u,
+    sys->cpu->PC = pc; cpu_step(sys);
+    check_eq(sys->cpu->cc, 1u,
              "UCP reads all 18 bits: 0x18000 is LESS than 0x1FFFF, which a "
              "16-bit operand would have compared against 0xFFFF");
 
-    sys->cpu.ACC = 0x00030000u;
-    sys->cpu.cc = 0xFF;
-    sys->cpu.PC = pc; cpu_step(sys);
-    check_eq(sys->cpu.cc, 2u,
+    sys->cpu->ACC = 0x00030000u;
+    sys->cpu->cc = 0xFF;
+    sys->cpu->PC = pc; cpu_step(sys);
+    check_eq(sys->cpu->cc, 2u,
              "UCP does not sign-extend: 0x30000 is GREATER than 0x1FFFF, which "
              "a sign-extended -1 would have called less");
 }
@@ -1796,36 +1796,36 @@ static void test_logical_literal_is_zero_extended(void)
 
     /* MODPC's own arithmetic: the stacked link is 0x210 and the answer must be
      * 0x3E210. */
-    sys->cpu.ACC = 0x00000210u;
+    sys->cpu->ACC = 0x00000210u;
     mem_write32_phys(sys, pc, UADW(0x3E000u));
-    sys->cpu.PC = pc; cpu_step(sys);
-    check_eq(sys->cpu.ACC, 0x0003E210u,
+    sys->cpu->PC = pc; cpu_step(sys);
+    check_eq(sys->cpu->ACC, 0x0003E210u,
              "UAD X'3E000' adds 0x3E000 -- the bootstrap's relocation constant, whose "
              "bit 17 would make a sign-extended literal subtract 0x2000");
-    check_eq(sys->cpu.cc, 0u, "and nothing carried out, so CC = 0");
+    check_eq(sys->cpu->cc, 0u, "and nothing carried out, so CC = 0");
 
     /* The PST relocation: the top bit is already set and must stay set. */
-    sys->cpu.ACC = 0x80000000u;
+    sys->cpu->ACC = 0x80000000u;
     mem_write32_phys(sys, pc, UADW(0x3E000u));
-    sys->cpu.PC = pc; cpu_step(sys);
-    check_eq(sys->cpu.ACC, 0x8003E000u,
+    sys->cpu->PC = pc; cpu_step(sys);
+    check_eq(sys->cpu->ACC, 0x8003E000u,
              "UAD X'3E000' on 0x80000000 gives 0x8003E000: sign extension would have "
              "taken the PST pointer down to 0x7FFFE000");
 
     /* And at ACS = 64 the literal is still an 18-bit quantity, not a negative one. */
     cpu_set_acs(sys, 2);
-    sys->cpu.ACC_HI = 0x210u; sys->cpu.ACC = 0u;      /* ACC is the most significant word */
+    sys->cpu->ACC_HI = 0x210u; sys->cpu->ACC = 0u;      /* ACC is the most significant word */
     mem_write32_phys(sys, pc, UADW(0x3E000u));
-    sys->cpu.PC = pc; cpu_step(sys);
-    check_eq(sys->cpu.ACC_HI, 0x3E210u, "at ACS 64 the same add gives the same 0x3E210");
-    check_eq(sys->cpu.ACC, 0u, "with no sign in the high word");
+    sys->cpu->PC = pc; cpu_step(sys);
+    check_eq(sys->cpu->ACC_HI, 0x3E210u, "at ACS 64 the same add gives the same 0x3E210");
+    check_eq(sys->cpu->ACC, 0u, "with no sign in the high word");
 
     /* The control: IAD is the ARITHMETIC add, so the same N is -0x2000. */
     cpu_set_acs(sys, 1);
-    sys->cpu.ACC = 0x10000u;
+    sys->cpu->ACC = 0x10000u;
     mem_write32_phys(sys, pc, IADW(0x3E000u));
-    sys->cpu.PC = pc; cpu_step(sys);
-    check_eq(sys->cpu.ACC, 0x0000E000u,
+    sys->cpu->PC = pc; cpu_step(sys);
+    check_eq(sys->cpu->ACC, 0x0000E000u,
              "IAD X'3E000' adds -0x2000 -- the arithmetic group keeps the sign "
              "extension, which is what makes the two rules distinguishable");
 
@@ -1878,32 +1878,32 @@ static void test_integer_remainder(void)
     /* ---- divisor 7 (k"=0, unsigned literal N = 7) ---- */
     mem_write32_phys(sys, pc, 0xAF800007u);   /* card 0xAE, k = 3, N = 7 */
 
-    sys->cpu.ACC = 1000; sys->cpu.TOS = 0; sys->cpu.ACC_HI = 0;
-    sys->cpu.SF = 0x00003000; sys->cpu.cc = 0x33;
-    sys->cpu.PC = pc; cpu_step(sys);
-    check_eq(sys->cpu.ACC, 142u,
+    sys->cpu->ACC = 1000; sys->cpu->TOS = 0; sys->cpu->ACC_HI = 0;
+    sys->cpu->SF = 0x00003000; sys->cpu->cc = 0x33;
+    sys->cpu->PC = pc; cpu_step(sys);
+    check_eq(sys->cpu->ACC, 142u,
              "IMDV leaves the QUOTIENT in ACC -- Fig 49 reads ACC' = ACC/Op, and "
              "1000/7 is 142.  The old check asserted 6 here, taking the reading "
              "from the instruction's title");
     check_eq(TOSV(sys), 6u,
              "and the REMAINDER in TOS -- the second effect in Fig 49, which the "
              "handler omitted entirely");
-    check_eq(sys->cpu.SF, 0x3004,
+    check_eq(sys->cpu->SF, 0x3004,
              "stacking the remainder advances SF by one word -- 9.20 says the "
              "remainder is stacked and 'SF is incremented', and the item is ACS "
              "wide, so at ACS = 1 that is one word");
-    check_eq(sys->cpu.cc, 0u,
+    check_eq(sys->cpu->cc, 0u,
              "IMDV sets CC = 0 for remainder > 0 with divisor > 0");
 
     /* An exact multiple: the remainder is 0, and the table gives CC = 0 for
      * Remainder = 0 whatever the divisor's sign -- which the arithmetic form of
      * the sign-pair encoding would not produce. */
-    sys->cpu.ACC = 7; sys->cpu.TOS = 0xEEEEEEEE;
-    sys->cpu.SF = 0x00003000; sys->cpu.cc = 0x33;
-    sys->cpu.PC = pc; cpu_step(sys);
-    check_eq(sys->cpu.ACC, 1u, "IMDV of an exact multiple leaves 1 in ACC");
+    sys->cpu->ACC = 7; sys->cpu->TOS = 0xEEEEEEEE;
+    sys->cpu->SF = 0x00003000; sys->cpu->cc = 0x33;
+    sys->cpu->PC = pc; cpu_step(sys);
+    check_eq(sys->cpu->ACC, 1u, "IMDV of an exact multiple leaves 1 in ACC");
     check_eq(TOSV(sys), 0u, "and a zero remainder in TOS");
-    check_eq(sys->cpu.cc, 0u,
+    check_eq(sys->cpu->cc, 0u,
              "CC = 0 when the remainder is 0 -- the table says 'Remainder = 0 or "
              "Remainder > 0, divisor > 0', so a zero remainder reports 0 even "
              "with a negative divisor, which is why this case cannot simply be "
@@ -1912,44 +1912,44 @@ static void test_integer_remainder(void)
     /* A negative dividend by a positive divisor: remainder < 0, divisor > 0,
      * which is CC = 2.  update_psr_flags on the low word could not report this
      * from the remainder, and has no code 3 at all. */
-    sys->cpu.ACC = (uint32_t)-1000; sys->cpu.TOS = 0;
-    sys->cpu.SF = 0x00003000; sys->cpu.cc = 0x33;
-    sys->cpu.PC = pc; cpu_step(sys);
-    check_eq(sys->cpu.ACC, (uint32_t)-142,
+    sys->cpu->ACC = (uint32_t)-1000; sys->cpu->TOS = 0;
+    sys->cpu->SF = 0x00003000; sys->cpu->cc = 0x33;
+    sys->cpu->PC = pc; cpu_step(sys);
+    check_eq(sys->cpu->ACC, (uint32_t)-142,
              "IMDV truncates toward zero: -1000/7 is -142, not -143");
     check_eq(TOSV(sys), (uint32_t)-6u,
              "with a remainder of -6, which takes the sign of the dividend");
-    check_eq(sys->cpu.cc, 2u, "CC = 2 for remainder < 0 with divisor > 0");
+    check_eq(sys->cpu->cc, 2u, "CC = 2 for remainder < 0 with divisor > 0");
 
     /* ---- divisor -3 (k"=3, signed 18-bit literal) ---- */
     mem_write32_phys(sys, pc, 0xAF83FFFDu);
 
-    sys->cpu.ACC = 1000; sys->cpu.TOS = 0;
-    sys->cpu.SF = 0x00003000; sys->cpu.cc = 0x33;
-    sys->cpu.PC = pc; cpu_step(sys);
-    check_eq(sys->cpu.ACC, (uint32_t)-333u,
+    sys->cpu->ACC = 1000; sys->cpu->TOS = 0;
+    sys->cpu->SF = 0x00003000; sys->cpu->cc = 0x33;
+    sys->cpu->PC = pc; cpu_step(sys);
+    check_eq(sys->cpu->ACC, (uint32_t)-333u,
              "IMDV by a negative literal divides by -3: 1000/-3 is -333");
     check_eq(TOSV(sys), 1u,
              "and the remainder is +1, so the sign follows the DIVIDEND, not "
              "the divisor");
-    check_eq(sys->cpu.cc, 1u,
+    check_eq(sys->cpu->cc, 1u,
              "CC = 1 for remainder > 0 with divisor < 0");
 
-    sys->cpu.ACC = (uint32_t)-1000; sys->cpu.TOS = 0;
-    sys->cpu.SF = 0x00003000; sys->cpu.cc = 0x33;
-    sys->cpu.PC = pc; cpu_step(sys);
-    check_eq(sys->cpu.ACC, 333u, "IMDV: -1000/-3 is 333");
+    sys->cpu->ACC = (uint32_t)-1000; sys->cpu->TOS = 0;
+    sys->cpu->SF = 0x00003000; sys->cpu->cc = 0x33;
+    sys->cpu->PC = pc; cpu_step(sys);
+    check_eq(sys->cpu->ACC, 333u, "IMDV: -1000/-3 is 333");
     check_eq(TOSV(sys), (uint32_t)-1u, "with a remainder of -1");
-    check_eq(sys->cpu.cc, 3u,
+    check_eq(sys->cpu->cc, 3u,
              "CC = 3 for remainder < 0 with divisor < 0 -- the code a "
              "single-value encoding cannot produce, since it has only 0, 1, 2");
 
     /* ---- an 18-bit literal -1 ---- */
     mem_write32_phys(sys, pc, 0xAF83FFFFu);
-    sys->cpu.ACC = 1000; sys->cpu.TOS = 0;
-    sys->cpu.SF = 0x00003000; sys->cpu.cc = 0x33;
-    sys->cpu.PC = pc; cpu_step(sys);
-    check_eq(sys->cpu.ACC, (uint32_t)-1000u, "IMDV by an 18-bit -1 is -1000");
+    sys->cpu->ACC = 1000; sys->cpu->TOS = 0;
+    sys->cpu->SF = 0x00003000; sys->cpu->cc = 0x33;
+    sys->cpu->PC = pc; cpu_step(sys);
+    check_eq(sys->cpu->ACC, (uint32_t)-1000u, "IMDV by an 18-bit -1 is -1000");
     check_eq(TOSV(sys), 0u,
              "with a zero remainder -- every dividend by -1 has one");
 }
@@ -1958,7 +1958,7 @@ static void test_integer_remainder(void)
  *
  * The dispatcher advanced PC with
  *
- *     if (sys->cpu.PC == pc) sys->cpu.PC += insn_len;
+ *     if (sys->cpu->PC == pc) sys->cpu->PC += insn_len;
  *
  * which infers "the handler did not touch PC" from "PC is where it started".
  * A J with a displacement of 0 has a target of exactly its own address, so it
@@ -1995,24 +1995,24 @@ static void test_jump_to_self_is_a_jump(void)
     #define PRIM(c, n) ((((uint32_t)(c)) >> 1) << 25 | (3u << 23) | (n))
     mem_write32_phys(sys, pc, PRIM(OP_J, 0));
     mem_write32_phys(sys, pc + 4, PRIM(OP_J, 0));
-    sys->cpu.PC = pc; cpu_step(sys);
-    check_eq(sys->cpu.PC, pc,
+    sys->cpu->PC = pc; cpu_step(sys);
+    check_eq(sys->cpu->PC, pc,
              "J 0 jumps to itself: the target equals the instruction's own "
              "address and is not a fall-through");
     cpu_step(sys);
-    check_eq(sys->cpu.PC, pc, "and it stays there");
+    check_eq(sys->cpu->PC, pc, "and it stays there");
 
     /* A jump to the NEXT instruction is displacement 2, not 1: the instructions
      * are 4 bytes and N counts half-words.  This is the case the old guard got
      * right by accident, and it is pinned so the flag does not break it. */
     mem_write32_phys(sys, pc + 8, PRIM(OP_J, 2));
-    sys->cpu.PC = pc + 8; cpu_step(sys);
-    check_eq(sys->cpu.PC, pc + 12, "J +2 lands on the next 32-bit instruction");
+    sys->cpu->PC = pc + 8; cpu_step(sys);
+    check_eq(sys->cpu->PC, pc + 12, "J +2 lands on the next 32-bit instruction");
 
     /* And an ordinary forward jump still lands where it says. */
     mem_write32_phys(sys, pc, PRIM(OP_J, 4));
-    sys->cpu.PC = pc; cpu_step(sys);
-    check_eq(sys->cpu.PC, pc + 8, "a forward J is unaffected");
+    sys->cpu->PC = pc; cpu_step(sys);
+    check_eq(sys->cpu->PC, pc + 8, "a forward J is unaffected");
     #undef PRIM
 }
 
@@ -2065,28 +2065,28 @@ static void test_jlk_links_and_jumps(void)
     /* A displacement of 2 half-words is one 32-bit instruction forward, which
      * is the same arithmetic test_jump_to_self_is_a_jump pins for J. */
     mem_write32_phys(sys, pc, JLKFORM(2));
-    sys->cpu.PC = pc;
-    sys->cpu.TOS = 0xDEADBEEF;
+    sys->cpu->PC = pc;
+    sys->cpu->TOS = 0xDEADBEEF;
     cpu_step(sys);
-    check_eq(sys->cpu.PC, pc + 4,
+    check_eq(sys->cpu->PC, pc + 4,
              "JLK +2 lands on the next 32-bit instruction");
-    check_eq(sys->cpu.SF, 0x3004u,
+    check_eq(sys->cpu->SF, 0x3004u,
              "JLK leaves the link on the stack: SF is one word above the slot it was written to "
              "(pg-080: the address is 'stacked', written at SF and SF incremented)");
     check_eq(TOSV(sys), pc + 4,
              "and that item carries the address AFTER the JLK -- 6.2 stacks 'the "
              "updated contents of PC', and `J TOS` uses that link to come back, so "
              "a link of the JLK's own address returned INTO the JLK");
-    check_eq(sys->cpu.SF, 0x3004,
+    check_eq(sys->cpu->SF, 0x3004,
              "JLK increments SF by 1 -- it is a stack instruction and was "
              "building no frame at all, the defect op_sl and op_slb had");
 
     /* Displacement 4 half-words: two instructions forward.  Under the old
      * `PC = operand` this put PC at 4. */
     mem_write32_phys(sys, pc, JLKFORM(4));
-    sys->cpu.PC = pc; sys->cpu.TOS = 0xDEADBEEF;
+    sys->cpu->PC = pc; sys->cpu->TOS = 0xDEADBEEF;
     cpu_step(sys);
-    check_eq(sys->cpu.PC, pc + 8, "JLK +4 lands two instructions forward");
+    check_eq(sys->cpu->PC, pc + 8, "JLK +4 lands two instructions forward");
     check_eq(TOSV(sys), pc + 4,
              "and it links again, to its own next address");
 
@@ -2094,9 +2094,9 @@ static void test_jlk_links_and_jumps(void)
      * PSF1(JLK,0,(PLABS(2)+EXTRA-CA)//2), relative to the instruction's own
      * address CA.  A negative N must step back, not wrap to a huge PC. */
     mem_write32_phys(sys, pc, JLKFORM((uint32_t)(int32_t)-4 & 0x3FFFFu));
-    sys->cpu.PC = pc; sys->cpu.TOS = 0xDEADBEEF;
+    sys->cpu->PC = pc; sys->cpu->TOS = 0xDEADBEEF;
     cpu_step(sys);
-    check_eq(sys->cpu.PC, pc - 8, "a negative JLK displacement steps backwards");
+    check_eq(sys->cpu->PC, pc - 8, "a negative JLK displacement steps backwards");
     check_eq(TOSV(sys), pc + 4,
              "and a backwards jump still links to the return address -- the "
              "displacement moves PC, not the link");
@@ -2144,39 +2144,39 @@ static void test_jlk_link_is_reachable_through_the_t_form(void)
     #define TPRIM(op, n) ((((uint32_t)(op)) >> 1) << 25 | (3u << 23) | ((uint32_t)(n) & 0x3FFFFu))
     #define TSHORT(op)   ((((uint32_t)(op)) >> 1) << 25 | 0x01980000u)
 
-    sys->cpu.SF = 0x00003000;
+    sys->cpu->SF = 0x00003000;
     mem_write32_phys(sys, pc, TPRIM(OP_JLK, 2u));
-    sys->cpu.PC = pc;
+    sys->cpu->PC = pc;
     cpu_step(sys);
-    check_eq(sys->cpu.PC, pc + 4, "JLK +2 enters MODPC's body");
+    check_eq(sys->cpu->PC, pc + 4, "JLK +2 enters MODPC's body");
 
     mem_write32_phys(sys, pc + 4, TSHORT(OP_LSS));
     const uint32_t lss_word = mem_read32_phys(sys, pc + 4) >> 16;
     cpu_step(sys);
-    check_eq(sys->cpu.PC, pc + 6, "LSS.T is a 16-bit instruction and retires as one");
-    check_eq(sys->cpu.ACC, pc + 4,
+    check_eq(sys->cpu->PC, pc + 6, "LSS.T is a 16-bit instruction and retires as one");
+    check_eq(sys->cpu->ACC, pc + 4,
              "LSS.T loads the link JLK stacked -- the top-of-stack ITEM");
-    check(sys->cpu.ACC != lss_word,
+    check(sys->cpu->ACC != lss_word,
           "and not the word lying at the link's value, which here is the "
           "LSS.T instruction itself: that is the failure MODPC hit");
 
     mem_write32_phys(sys, pc + 6, TPRIM(OP_UAD, moved));
     cpu_step(sys);
-    check_eq(sys->cpu.ACC, pc + 4 + moved, "UAD adds the move displacement");
+    check_eq(sys->cpu->ACC, pc + 4 + moved, "UAD adds the move displacement");
 
     mem_write32_phys(sys, pc + 10, TSHORT(OP_ST));
     cpu_step(sys);
     check_eq(TOSV(sys), pc + 4 + moved,
              "ST.T puts the relocated link back into the same item -- TOS still "
              "names it, so the two halves agree about where the top is");
-    check_eq(sys->cpu.SF, 0x3004u, "and the store pushed the frame");
+    check_eq(sys->cpu->SF, 0x3004u, "and the store pushed the frame");
 
     mem_write32_phys(sys, pc + 12, TSHORT(OP_J));
     cpu_step(sys);
-    check_eq(sys->cpu.PC, pc + 4 + moved,
+    check_eq(sys->cpu->PC, pc + 4 + moved,
              "J.T jumps to the item's CONTENTS -- the relocated address -- and "
              "not to the item's address");
-    check_eq(sys->cpu.SF, 0x3000u, "and it pops the frame by one word");
+    check_eq(sys->cpu->SF, 0x3000u, "and it pops the frame by one word");
 
     #undef TSHORT
     #undef TPRIM
@@ -2203,13 +2203,13 @@ static void test_prcl_is_not_privileged(void)
 
     /* Ring 5: an ordinary user ring. */
     cpu_set_acr(sys, 5);
-    sys->cpu.SF = 0x100;
+    sys->cpu->SF = 0x100;
     mem_write32_phys(sys, pc, ext_word(OP_PRCL, 4, 0));
-    sys->cpu.PC = pc;
+    sys->cpu->PC = pc;
     cpu_step(sys);
-    check(cpu_get_acr(sys) != ACR_RING_KERNEL || sys->cpu.acr_fault_kind != ACR_FAULT_PRIVILEGED,
+    check(cpu_get_acr(sys) != ACR_RING_KERNEL || sys->cpu->acr_fault_kind != ACR_FAULT_PRIVILEGED,
           "PRCL at ring 5 does not take a privilege fault");
-    check_eq(sys->cpu.SF, 0x118,
+    check_eq(sys->cpu->SF, 0x118,
              "PRCL 4 leaves SF at 0x118: Order Code 4.8b increments even SF by 1, 4.8c stacks the LNB descriptor and increments SF by 1, and 4.8d then adds the 4-word operand -- 0x100 + 1 + 1 + 4");
     /* c) stacks the descriptor at the frame base, with bit 31 set because
      * 4.8b's even-SF increment fired.  It is the flag EXIT reads to collapse
@@ -2233,14 +2233,14 @@ static void test_prcl_is_not_privileged(void)
     {
         uint32_t want = 1u                      /* bit 31, counted from the left */
                       | ((CPU_SSN & 0x3FFFu) << 18)
-                      | (sys->cpu.LNB & 0x3FFFFu);
+                      | (sys->cpu->LNB & 0x3FFFFu);
         check_eq(mem_read32_phys(sys, 0x104), want,
                  "PRCL 4.8c stacked SSN in the top 14 bits and the LNB displacement below, per "
                  "Order Code fig 18, with bit 31 (the low bit) set because SF was even");
         check_eq(want >> 18, CPU_SSN & 0x3FFFu,
                  "and the SSN half is recoverable from bits 0-13, which is where "
                  "op_lln looks for it");
-        check_eq(sys->cpu.TOS, 0x104,
+        check_eq(sys->cpu->TOS, 0x104,
                  "and left TOS at the frame base -- the address the CALL page's "
                  "precall step 1 stores the current LNB to");
     }
@@ -2269,11 +2269,11 @@ static void test_prcl_is_not_privileged(void)
 
     /* The control: PURGE at the same ring does trap. */
     cpu_set_acr(sys, 5);
-    sys->cpu.acr_fault_kind = 0;
+    sys->cpu->acr_fault_kind = 0;
     mem_write32_phys(sys, pc, ext_word(OP_PURGE, 0, 0));
-    sys->cpu.PC = pc;
+    sys->cpu->PC = pc;
     cpu_step(sys);
-    check_eq(sys->cpu.acr_fault_kind, ACR_FAULT_PRIVILEGED,
+    check_eq(sys->cpu->acr_fault_kind, ACR_FAULT_PRIVILEGED,
              "PURGE above ring 0 is a privilege fault, so the privilege test discriminates");
 }
 
@@ -2318,14 +2318,14 @@ static void test_asf_and_raln_bounds_checks(void)
     /* --- RALN (6C), the control: a count that fits raises LNB, unscaled --- */
     {
         system_t *sys = make_system();
-        sys->cpu.SF  = 0x3000;
-        sys->cpu.LNB = 0x2000;
+        sys->cpu->SF  = 0x3000;
+        sys->cpu->LNB = 0x2000;
         mem_write32_phys(sys, mmu_translate(sys, 0), LIT18(OP_RALN, 5));
         cpu_set_pc(sys, 0);
-        sys->cpu.trap_depth = 0;
+        sys->cpu->trap_depth = 0;
         cpu_step(sys);
-        check(sys->cpu.trap_depth == 0, "RALN 5 does not trap when it fits");
-        check_eq(sys->cpu.LNB, 0x2FECu,
+        check(sys->cpu->trap_depth == 0, "RALN 5 does not trap when it fits");
+        check_eq(sys->cpu->LNB, 0x2FECu,
                  "RALN 5 puts LNB at SF-5, a literal count of WORDS");
         free_system(sys);
     }
@@ -2335,16 +2335,16 @@ static void test_asf_and_raln_bounds_checks(void)
      * leaves LNB exactly at its old value. --- */
     {
         system_t *sys = make_system();
-        sys->cpu.SF  = 0x3000;
-        sys->cpu.LNB = 0x2000;
+        sys->cpu->SF  = 0x3000;
+        sys->cpu->LNB = 0x2000;
         mem_write32_phys(sys, mmu_translate(sys, 0), LIT18(OP_RALN, 0x400));
         cpu_set_pc(sys, 0);
-        sys->cpu.trap_depth = 0;
+        sys->cpu->trap_depth = 0;
         cpu_step(sys);
-        check(sys->cpu.trap_depth == 0,
+        check(sys->cpu->trap_depth == 0,
               "RALN with operand == SF-LNB is legal: the new LNB is EQUAL to the "
               "old, which the sheet permits");
-        check_eq(sys->cpu.LNB, 0x2000u, "and it leaves LNB where it was");
+        check_eq(sys->cpu->LNB, 0x2000u, "and it leaves LNB where it was");
         free_system(sys);
     }
 
@@ -2352,16 +2352,16 @@ static void test_asf_and_raln_bounds_checks(void)
      * boundary and not a wild value. --- */
     {
         system_t *sys = make_system();
-        sys->cpu.SF  = 0x3000;
-        sys->cpu.LNB = 0x2000;                 /* room = 0x1000 */
+        sys->cpu->SF  = 0x3000;
+        sys->cpu->LNB = 0x2000;                 /* room = 0x1000 */
         mem_write32_phys(sys, mmu_translate(sys, 0), LIT18(OP_RALN, 0x1001));
         cpu_set_pc(sys, 0);
-        sys->cpu.trap_depth = 0;
+        sys->cpu->trap_depth = 0;
         cpu_step(sys);
-        check(sys->cpu.trap_depth > 0,
+        check(sys->cpu->trap_depth > 0,
               "RALN with operand > SF-LNB traps (4.5 program error 3)");
         uint32_t saved = mem_read32_phys(sys,
-                                         sys->cpu.system_stack_ptr + TRAP_OFFSET_PREV_LNB);
+                                         sys->cpu->system_stack_ptr + TRAP_OFFSET_PREV_LNB);
         check_eq(saved, 0x2000u,
                  "and LNB is UNCHANGED: the frame records the old LNB, not "
                  "SF-0x1001 = 0x1FFF");
@@ -2372,16 +2372,16 @@ static void test_asf_and_raln_bounds_checks(void)
      * makes its own program error rather than a huge positive count. --- */
     {
         system_t *sys = make_system();
-        sys->cpu.SF  = 0x3000;
-        sys->cpu.LNB = 0x2000;
+        sys->cpu->SF  = 0x3000;
+        sys->cpu->LNB = 0x2000;
         mem_write32_phys(sys, mmu_translate(sys, 0), LIT18(OP_RALN, 0x3FFFEu));  /* -2 */
         cpu_set_pc(sys, 0);
-        sys->cpu.trap_depth = 0;
+        sys->cpu->trap_depth = 0;
         cpu_step(sys);
-        check(sys->cpu.trap_depth > 0,
+        check(sys->cpu->trap_depth > 0,
               "RALN with a negative operand traps (4.5 program error 2)");
         uint32_t saved = mem_read32_phys(sys,
-                                         sys->cpu.system_stack_ptr + TRAP_OFFSET_PREV_LNB);
+                                         sys->cpu->system_stack_ptr + TRAP_OFFSET_PREV_LNB);
         check_eq(saved, 0x2000u, "and LNB is unchanged by the negative count");
         free_system(sys);
     }
@@ -2389,14 +2389,14 @@ static void test_asf_and_raln_bounds_checks(void)
     /* --- ASF (6E), the control: a positive count above LNB adjusts SF --- */
     {
         system_t *sys = make_system();
-        sys->cpu.SF  = 0x3000;
-        sys->cpu.LNB = 0x2000;
+        sys->cpu->SF  = 0x3000;
+        sys->cpu->LNB = 0x2000;
         mem_write32_phys(sys, mmu_translate(sys, 0), LIT18(OP_ASF, 4));
         cpu_set_pc(sys, 0);
-        sys->cpu.trap_depth = 0;
+        sys->cpu->trap_depth = 0;
         cpu_step(sys);
-        check(sys->cpu.trap_depth == 0, "ASF 4 does not trap when the result is above LNB");
-        check_eq(sys->cpu.SF, 0x3010u, "ASF 4 raises SF by 4 (a count of words)");
+        check(sys->cpu->trap_depth == 0, "ASF 4 does not trap when the result is above LNB");
+        check_eq(sys->cpu->SF, 0x3010u, "ASF 4 raises SF by 4 (a count of words)");
         free_system(sys);
     }
 
@@ -2404,17 +2404,17 @@ static void test_asf_and_raln_bounds_checks(void)
      * fails -- the same strictly-greater rule its own text uses. --- */
     {
         system_t *sys = make_system();
-        sys->cpu.SF  = 0x3000;
-        sys->cpu.LNB = 0x3000;
+        sys->cpu->SF  = 0x3000;
+        sys->cpu->LNB = 0x3000;
         mem_write32_phys(sys, mmu_translate(sys, 0), LIT18(OP_ASF, 0));
         cpu_set_pc(sys, 0);
-        sys->cpu.trap_depth = 0;
+        sys->cpu->trap_depth = 0;
         cpu_step(sys);
-        check(sys->cpu.trap_depth > 0,
+        check(sys->cpu->trap_depth > 0,
               "ASF that would leave SF == LNB traps: 4.6 requires the new SF to be "
               "GREATER than LNB");
         uint32_t saved_sf = mem_read32_phys(sys,
-                                            sys->cpu.system_stack_ptr + TRAP_OFFSET_SF);
+                                            sys->cpu->system_stack_ptr + TRAP_OFFSET_SF);
         check_eq(saved_sf, 0x3000u, "and SF is unchanged, as the sheet requires");
         free_system(sys);
     }
@@ -2424,15 +2424,15 @@ static void test_asf_and_raln_bounds_checks(void)
      * exactly as it was. --- */
     {
         system_t *sys = make_system();
-        sys->cpu.SF  = 0x3000;
-        sys->cpu.LNB = 0x2FFF;                 /* only one word of room */
+        sys->cpu->SF  = 0x3000;
+        sys->cpu->LNB = 0x2FFF;                 /* only one word of room */
         mem_write32_phys(sys, mmu_translate(sys, 0), LIT18(OP_ASF, 0x3FFFEu));  /* -2 */
         cpu_set_pc(sys, 0);
-        sys->cpu.trap_depth = 0;
+        sys->cpu->trap_depth = 0;
         cpu_step(sys);
-        check(sys->cpu.trap_depth > 0, "ASF -2 with one word of room traps");
+        check(sys->cpu->trap_depth > 0, "ASF -2 with one word of room traps");
         uint32_t saved_sf = mem_read32_phys(sys,
-                                            sys->cpu.system_stack_ptr + TRAP_OFFSET_SF);
+                                            sys->cpu->system_stack_ptr + TRAP_OFFSET_SF);
         check_eq(saved_sf, 0x3000u,
                  "and SF remains UNALTERED at 0x3000, not 0x2FFE -- the frame "
                  "word proves the handler did not adjust before trapping");
@@ -2444,17 +2444,17 @@ static void test_asf_and_raln_bounds_checks(void)
      * fires even though check 2 would not. --- */
     {
         system_t *sys = make_system();
-        sys->cpu.SF  = 0x3FFF0;                /* 4 words left in the 256K segment */
-        sys->cpu.LNB = 0x1000;
+        sys->cpu->SF  = 0x3FFF0;                /* 4 words left in the 256K segment */
+        sys->cpu->LNB = 0x1000;
         mem_write32_phys(sys, mmu_translate(sys, 0), LIT18(OP_ASF, 0x20));
         cpu_set_pc(sys, 0);
-        sys->cpu.trap_depth = 0;
+        sys->cpu->trap_depth = 0;
         cpu_step(sys);
-        check(sys->cpu.trap_depth > 0,
+        check(sys->cpu->trap_depth > 0,
               "ASF 0x20 at SF 0xFFF0 would carry out of the segment and traps "
               "(4.6 check 1)");
         uint32_t saved_sf = mem_read32_phys(sys,
-                                            sys->cpu.system_stack_ptr + TRAP_OFFSET_SF);
+                                            sys->cpu->system_stack_ptr + TRAP_OFFSET_SF);
         check_eq(saved_sf, 0x3FFF0u, "and SF is unaltered at the segment edge");
         free_system(sys);
     }
@@ -2463,17 +2463,17 @@ static void test_asf_and_raln_bounds_checks(void)
      * the segment.  LNB is 0 so check 2 (new SF > LNB) is not the check firing. --- */
     {
         system_t *sys = make_system();
-        sys->cpu.SF  = 0x0002;
-        sys->cpu.LNB = 0x0000;
+        sys->cpu->SF  = 0x0002;
+        sys->cpu->LNB = 0x0000;
         mem_write32_phys(sys, mmu_translate(sys, 0), LIT18(OP_ASF, 0x3FFFCu));  /* -4 */
         cpu_set_pc(sys, 0);
-        sys->cpu.trap_depth = 0;
+        sys->cpu->trap_depth = 0;
         cpu_step(sys);
-        check(sys->cpu.trap_depth > 0,
+        check(sys->cpu->trap_depth > 0,
               "ASF -4 at SF 0x0002 would carry out of the BOTTOM of the segment and "
               "traps");
         uint32_t saved_sf = mem_read32_phys(sys,
-                                            sys->cpu.system_stack_ptr + TRAP_OFFSET_SF);
+                                            sys->cpu->system_stack_ptr + TRAP_OFFSET_SF);
         check_eq(saved_sf, 0x0002u, "and SF is unaltered, not 0xFFFFFFFE");
         free_system(sys);
     }
@@ -2484,15 +2484,15 @@ static void test_asf_and_raln_bounds_checks(void)
      * zero cell in test_asf_uses_its_operand_form cannot. --- */
     {
         system_t *sys = make_system();
-        sys->cpu.SF  = 0x2804;               /* the top item is the word below SF, at 0x2800 */
-        sys->cpu.LNB = 0x2000;
+        sys->cpu->SF  = 0x2804;               /* the top item is the word below SF, at 0x2800 */
+        sys->cpu->LNB = 0x2000;
         mem_write32_phys(sys, 0x2800, 7u);
         uint32_t asf_tos = ((((uint32_t)OP_ASF >> 1) << 25) | (3u << 23) | (6u << 18));
         mem_write32_phys(sys, mmu_translate(sys, 0), asf_tos);
         cpu_set_pc(sys, 0);
-        sys->cpu.trap_depth = 0;
+        sys->cpu->trap_depth = 0;
         cpu_step(sys);
-        check_eq(sys->cpu.SF, 0x281Cu,
+        check_eq(sys->cpu->SF, 0x281Cu,
                  "ASF .T decrements SF by one word (0x2800), then adds the cell at TOS (7 words = 28 bytes)");
         free_system(sys);
     }
@@ -2515,13 +2515,13 @@ static void test_call_exit_round_trip(void)
 
     /* The callee's frame as PRCL and RALN leave it: LNB at the descriptor PRCL stacked (the
      * caller's LNB, with the alignment flag set), SF three or more words above. */
-    sys->cpu.LNB = FRAME;
-    sys->cpu.SF  = FRAME + 0x20;
+    sys->cpu->LNB = FRAME;
+    sys->cpu->SF  = FRAME + 0x20;
     mem_write32_phys(sys, FRAME, ((CPU_SSN & 0x3FFFu) << 18) | CALLER_LNB | 1u);
     cpu_set_acr(sys, 3);
 
-    sys->cpu.PC = base; cpu_step(sys);
-    check_eq(sys->cpu.PC, callee,
+    sys->cpu->PC = base; cpu_step(sys);
+    check_eq(sys->cpu->PC, callee,
              "CALL transfers to the callee: a literal operand is a signed half-word "
              "displacement (RT JUMP, imp8004.imp:9160)");
     check_eq(mem_read32_phys(sys, FRAME + 8), base + 4,
@@ -2531,23 +2531,23 @@ static void test_call_exit_round_trip(void)
     check_eq((mem_read32_phys(sys, FRAME + 4) >> 20) & 0xFu, 3u,
              "which carries the caller's ACR");
 
-    uint32_t sf_before = sys->cpu.SF;
-    sys->cpu.PC = callee; cpu_step(sys);
-    check_eq(sys->cpu.PC, base + 4,
+    uint32_t sf_before = sys->cpu->SF;
+    sys->cpu->PC = callee; cpu_step(sys);
+    check_eq(sys->cpu->PC, base + 4,
              "EXIT returns to the instruction after the CALL, not back on it");
-    check_eq(sys->cpu.LNB, CALLER_LNB, "EXIT restores the caller's LNB from the descriptor PRCL stacked");
-    check_eq(sys->cpu.SF, FRAME - 4,
+    check_eq(sys->cpu->LNB, CALLER_LNB, "EXIT restores the caller's LNB from the descriptor PRCL stacked");
+    check_eq(sys->cpu->SF, FRAME - 4,
              "and SF falls to the callee's frame base, less the word the alignment flag added");
-    check(sys->cpu.SF < sf_before, "SF came down");
+    check(sys->cpu->SF < sf_before, "SF came down");
 
     /* CALL with no room for the link descriptor is a program error (SF <= LNB + 2). */
     system_t *s2 = make_system();
     mem_write32_phys(s2, mmu_translate(s2, 0), ext_word(OP_CALL, 8, 0));
-    s2->cpu.LNB = FRAME; s2->cpu.SF = FRAME + 8;
+    s2->cpu->LNB = FRAME; s2->cpu->SF = FRAME + 8;
     cpu_set_pc(s2, 0);
-    s2->cpu.trap_depth = 0;
+    s2->cpu->trap_depth = 0;
     cpu_step(s2);
-    check(s2->cpu.trap_depth > 0, "CALL with SF <= LNB + 2 takes a program error");
+    check(s2->cpu->trap_depth > 0, "CALL with SF <= LNB + 2 takes a program error");
     free_system(s2);
     free_system(sys);
 }
@@ -2564,24 +2564,24 @@ static void test_instruction_length(void)
      * rule read k" alone and a k = 0 word's k" bits are the displacement's. */
     uint32_t w32 = (0x30u << 25) | (3u << 23) | 0x0020u;
     mem_write32_phys(sys, 0x00004000, w32);
-    sys->cpu.PC = 0x00004000;
+    sys->cpu->PC = 0x00004000;
     cpu_step(sys);
-    check_eq(sys->cpu.PC, 0x00004004, "a 32-bit function advances PC by four");
+    check_eq(sys->cpu->PC, 0x00004004, "a 32-bit function advances PC by four");
 
     /* The same function with k" = 6 is the 16-bit form, so PC advances two and
      * the operand is the 7-bit n of bits 6-0, not bits 17-0. */
     uint32_t w16 = (0x30u << 25) | (3u << 23) | (6u << 18) | 0x25u;
     mem_write32_phys(sys, 0x00004010, w16);
-    sys->cpu.PC = 0x00004010;
+    sys->cpu->PC = 0x00004010;
     cpu_step(sys);
-    check_eq(sys->cpu.PC, 0x00004012, "a 16-bit function advances PC by two");
+    check_eq(sys->cpu->PC, 0x00004012, "a 16-bit function advances PC by two");
 
     /* k" = 7 is the other 16-bit form. */
     uint32_t w16b = (0x30u << 25) | (3u << 23) | (7u << 18) | 0x25u;
     mem_write32_phys(sys, 0x00004020, w16b);
-    sys->cpu.PC = 0x00004020;
+    sys->cpu->PC = 0x00004020;
     cpu_step(sys);
-    check_eq(sys->cpu.PC, 0x00004022, "k\" = 7 is also a 16-bit function");
+    check_eq(sys->cpu->PC, 0x00004022, "k\" = 7 is also a 16-bit function");
 
     /* The secondary format carries its own length field q (PSD 6.3.3).
      *
@@ -2607,10 +2607,10 @@ static void test_instruction_length(void)
      * testing words that happen to execute. */
     mem_write32_phys(sys, 0x00004030, sec_q1);
     cpu_set_pc(sys, 0x00004030);
-    sys->cpu.trap_depth = 0;
+    sys->cpu->trap_depth = 0;
     cpu_step(sys);
-    check(sys->cpu.trap_depth > 0, "ANDS with DR at reset takes a program trap");
-    check_eq(sys->cpu.PC, 0x00004030,
+    check(sys->cpu->trap_depth > 0, "ANDS with DR at reset takes a program trap");
+    check_eq(sys->cpu->PC, 0x00004030,
              "a faulting instruction does not retire: PC stays put");
     free_system(sys);
 }
@@ -2869,7 +2869,7 @@ static void test_no_register_field(void)
     #define ICPFORM(kd) ((((uint32_t)(OP_ICP >> 1)) << 25) | (3u << 23) | (0u << 21) \
                          | ((uint32_t)(kd) << 18) | nscale((uint32_t)(kd),N))
 
-    sys->cpu.LNB = LNB;
+    sys->cpu->LNB = LNB;
     /* The store read is width-qualified by the PSR's ACS field, which is 0 in
      * a fresh cpu_state_t; LSS sets ACS' = 32 only *after* the read, so give it
      * a defined width first rather than depend on a preceding instruction. */
@@ -2877,30 +2877,30 @@ static void test_no_register_field(void)
 
     /* k"=2, the (LNB+N) form: the phantom reg is 8 (SF) here, and 0 -- the
      * ACC -- only if the field is not read at all. */
-    sys->cpu.ACC = 0;
-    sys->cpu.B = 0x11111111;   sys->cpu.DR = 0x22222222;
-    sys->cpu.LNB = LNB;        sys->cpu.XNB = 0x33333333;
-    sys->cpu.CTB = 0x44444444; sys->cpu.SF = 0x55555555;
-    sys->cpu.TOS = 0x66666666; sys->cpu.SP = 0x77777777;
+    sys->cpu->ACC = 0;
+    sys->cpu->B = 0x11111111;   sys->cpu->DR = 0x22222222;
+    sys->cpu->LNB = LNB;        sys->cpu->XNB = 0x33333333;
+    sys->cpu->CTB = 0x44444444; sys->cpu->SF = 0x55555555;
+    sys->cpu->TOS = 0x66666666; sys->cpu->SP = 0x77777777;
     mem_write32_phys(sys, LNB + N, 0x0BADC0DE);
     mem_write32_phys(sys, 0x00006000, ACCFORM(2));
-    sys->cpu.PC = 0x00006000;
+    sys->cpu->PC = 0x00006000;
     cpu_step(sys);
 
-    check_eq(sys->cpu.ACC, 0x0BADC0DE, "LSS (LNB+N) loads into the ACC");
-    check_eq(sys->cpu.SF, 0x55555555, "LSS (LNB+N) does not write SF");
-    check_eq(sys->cpu.B, 0x11111111,  "LSS (LNB+N) does not write B");
-    check_eq(sys->cpu.DR, 0x22222222, "LSS (LNB+N) does not write DR");
-    check_eq(sys->cpu.CTB, 0x44444444,"LSS (LNB+N) does not write CTB");
-    check_eq(sys->cpu.SP, 0x77777777, "LSS (LNB+N) does not write SP");
+    check_eq(sys->cpu->ACC, 0x0BADC0DE, "LSS (LNB+N) loads into the ACC");
+    check_eq(sys->cpu->SF, 0x55555555, "LSS (LNB+N) does not write SF");
+    check_eq(sys->cpu->B, 0x11111111,  "LSS (LNB+N) does not write B");
+    check_eq(sys->cpu->DR, 0x22222222, "LSS (LNB+N) does not write DR");
+    check_eq(sys->cpu->CTB, 0x44444444,"LSS (LNB+N) does not write CTB");
+    check_eq(sys->cpu->SP, 0x77777777, "LSS (LNB+N) does not write SP");
 
     /* The literal form (k"=0) takes the same path and must also reach the ACC. */
-    sys->cpu.ACC = 0; sys->cpu.SF = 0x55555555;
+    sys->cpu->ACC = 0; sys->cpu->SF = 0x55555555;
     mem_write32_phys(sys, 0x00006010, ACCFORM(0));
-    sys->cpu.PC = 0x00006010;
+    sys->cpu->PC = 0x00006010;
     cpu_step(sys);
-    check_eq(sys->cpu.ACC, N, "LSS literal loads N into the ACC");
-    check_eq(sys->cpu.SF, 0x55555555, "LSS literal does not write SF");
+    check_eq(sys->cpu->ACC, N, "LSS literal loads N into the ACC");
+    check_eq(sys->cpu->SF, 0x55555555, "LSS literal does not write SF");
 
     /* ICP 9.14 "ACC = OP,.." compares the ACC, so it must not touch any other
      * register either -- the phantom reg was 0 for k"=0, but the point is that
@@ -2914,13 +2914,13 @@ static void test_no_register_field(void)
      * reading.  Note too that PSR_ZERO/PSR_NEG/PSR_CARRY are still legacy
      * aliases onto the D and OV bits rather than onto CC -- a separate,
      * still-open defect that this test deliberately does not depend on. */
-    sys->cpu.ACC = 4; sys->cpu.SF = 0x55555555; sys->cpu.DR = 0x22222222;
+    sys->cpu->ACC = 4; sys->cpu->SF = 0x55555555; sys->cpu->DR = 0x22222222;
     mem_write32_phys(sys, 0x00006020, ICPFORM(0));
-    sys->cpu.PC = 0x00006020;
+    sys->cpu->PC = 0x00006020;
     cpu_step(sys);
-    check_eq(sys->cpu.SF, 0x55555555, "ICP does not write SF");
-    check_eq(sys->cpu.DR, 0x22222222, "ICP does not write DR");
-    check_eq(sys->cpu.ACC, 4,          "ICP leaves the ACC unmodified");
+    check_eq(sys->cpu->SF, 0x55555555, "ICP does not write SF");
+    check_eq(sys->cpu->DR, 0x22222222, "ICP does not write DR");
+    check_eq(sys->cpu->ACC, 4,          "ICP leaves the ACC unmodified");
 }
 
 /* Order Code 5.1 and 5.2 (ocp.pdf p52, sheet 5.1) both close with the same
@@ -2971,7 +2971,7 @@ static void test_ov_cleared_by_the_instructions_that_say_so(void)
     #define ACFORM(op, kd) ((((uint32_t)(op) >> 1) << 25) | (3u << 23) \
                             | (0u << 21) | ((uint32_t)(kd) << 18) \
                             | nscale((uint32_t)(kd),((uint32_t)(N) & 0x3FFFFu)))
-    sys->cpu.LNB = LNB;
+    sys->cpu->LNB = LNB;
     mem_write32_phys(sys, LNB + N, 0x0BADC0DE);
     mem_write32_phys(sys, LNB + N + 4, 0xFEEDFACE);
 
@@ -2992,16 +2992,16 @@ static void test_ov_cleared_by_the_instructions_that_say_so(void)
     #define NOTTAKEN (CODE + 4)
     #define RUN(op) do {                                                \
         cpu_set_acs(sys, 1);                                            \
-        sys->cpu.PSR |= PSR_OV;                 /* a stale overflow */    \
-        sys->cpu.ACC = 0; sys->cpu.ACC_HI = 0;                          \
-        sys->cpu.DR = 0x00000003u; sys->cpu.B = 7;                      \
+        sys->cpu->PSR |= PSR_OV;                 /* a stale overflow */    \
+        sys->cpu->ACC = 0; sys->cpu->ACC_HI = 0;                          \
+        sys->cpu->DR = 0x00000003u; sys->cpu->B = 7;                      \
         mem_write32_phys(sys, CODE, ACFORM(op, 2));                      \
-        sys->cpu.PC = CODE; cpu_step(sys);                               \
-        sys->cpu.PC = CODE;                                             \
+        sys->cpu->PC = CODE; cpu_step(sys);                               \
+        sys->cpu->PC = CODE;                                             \
         mem_write32_phys(sys, CODE, JATW);                              \
-        sys->cpu.PC = CODE; cpu_step(sys);                               \
+        sys->cpu->PC = CODE; cpu_step(sys);                               \
     } while (0)
-    #define OV_HELD_BY(what) check(sys->cpu.PC != CODE + 4,                \
+    #define OV_HELD_BY(what) check(sys->cpu->PC != CODE + 4,                \
         what " leaves OV set -- 5.4 says OV is cleared, so a JAT on M = 15 "  \
         "branches on an overflow from an instruction that had none")
 
@@ -3009,26 +3009,26 @@ static void test_ov_cleared_by_the_instructions_that_say_so(void)
      * that the instruction under test CLEARS OV -- so if this used RUN it would
      * be testing the opposite of what it asserts.  Nothing runs between arming
      * OV and the JAT here. */
-    sys->cpu.PC = CODE;
+    sys->cpu->PC = CODE;
     mem_write32_phys(sys, CODE, JATW);
-    sys->cpu.PSR |= PSR_OV;
-    sys->cpu.PC = CODE; cpu_step(sys);
-    check_eq(sys->cpu.PC, TAKEN,
+    sys->cpu->PSR |= PSR_OV;
+    sys->cpu->PC = CODE; cpu_step(sys);
+    check_eq(sys->cpu->PC, TAKEN,
              "sanity: with OV set, JAT on M = 15 DOES branch, so the checks "
              "below are testing the flag and not a JAT that never fires");
 
-    RUN(OP_LSS);   check_eq(sys->cpu.PC, NOTTAKEN, "5.2 LSS clears OV");
-    RUN(OP_LSD);   check_eq(sys->cpu.PC, NOTTAKEN, "5.2 LSD clears OV");
-    RUN(OP_LB);    check_eq(sys->cpu.PC, NOTTAKEN, "7.1 LB clears OV");
-    RUN(OP_SLB);   check_eq(sys->cpu.PC, NOTTAKEN, "7.2 SLB clears OV");
-    RUN(OP_SL);    check_eq(sys->cpu.PC, NOTTAKEN, "5.8 SL clears OV");
-    RUN(OP_SLSS);  check_eq(sys->cpu.PC, NOTTAKEN, "5.9 SLSS clears OV");
-    RUN(OP_SLSQ);  check_eq(sys->cpu.PC, NOTTAKEN, "5.9 SLSQ clears OV (it is implemented: 4-word ACC)");
-    RUN(OP_LUH);   check_eq(sys->cpu.PC, NOTTAKEN, "5.4 LUH clears OV");
-    RUN(OP_CYD);   check_eq(sys->cpu.PC, NOTTAKEN, "5.6 CYD clears OV");
-    RUN(OP_USB);   check_eq(sys->cpu.PC, NOTTAKEN, "9.23 USB clears OV");
-    RUN(OP_URSB);  check_eq(sys->cpu.PC, NOTTAKEN, "9.24 URSB clears OV");
-    RUN(OP_AND);   check_eq(sys->cpu.PC, NOTTAKEN, "9.27 AND clears OV");
+    RUN(OP_LSS);   check_eq(sys->cpu->PC, NOTTAKEN, "5.2 LSS clears OV");
+    RUN(OP_LSD);   check_eq(sys->cpu->PC, NOTTAKEN, "5.2 LSD clears OV");
+    RUN(OP_LB);    check_eq(sys->cpu->PC, NOTTAKEN, "7.1 LB clears OV");
+    RUN(OP_SLB);   check_eq(sys->cpu->PC, NOTTAKEN, "7.2 SLB clears OV");
+    RUN(OP_SL);    check_eq(sys->cpu->PC, NOTTAKEN, "5.8 SL clears OV");
+    RUN(OP_SLSS);  check_eq(sys->cpu->PC, NOTTAKEN, "5.9 SLSS clears OV");
+    RUN(OP_SLSQ);  check_eq(sys->cpu->PC, NOTTAKEN, "5.9 SLSQ clears OV (it is implemented: 4-word ACC)");
+    RUN(OP_LUH);   check_eq(sys->cpu->PC, NOTTAKEN, "5.4 LUH clears OV");
+    RUN(OP_CYD);   check_eq(sys->cpu->PC, NOTTAKEN, "5.6 CYD clears OV");
+    RUN(OP_USB);   check_eq(sys->cpu->PC, NOTTAKEN, "9.23 USB clears OV");
+    RUN(OP_URSB);  check_eq(sys->cpu->PC, NOTTAKEN, "9.24 URSB clears OV");
+    RUN(OP_AND);   check_eq(sys->cpu->PC, NOTTAKEN, "9.27 AND clears OV");
 
     #undef OV_HELD_BY
     #undef RUN
@@ -3071,12 +3071,12 @@ static void test_store_to_literal_is_a_program_error(void)
      * error from the defect it replaced.  trap_depth rising is the direct
      * witness that the error was actually raised. */
     #define LITSTORE(op, what) do {                                     \
-        uint32_t d0 = sys->cpu.trap_depth;                              \
-        sys->cpu.PC = CODE; cpu_step(sys);                              \
-        check(sys->cpu.trap_depth == d0 + 1u,                          \
+        uint32_t d0 = sys->cpu->trap_depth;                              \
+        sys->cpu->PC = CODE; cpu_step(sys);                              \
+        check(sys->cpu->trap_depth == d0 + 1u,                          \
               what " raises a program error rather than storing");      \
     } while (0)
-    sys->cpu.LNB = LNB;
+    sys->cpu->LNB = LNB;
     cpu_set_acs(sys, 2);          /* 64-bit accumulator: STUH and ST need room */
 
     /* The witness cell is seeded, and must survive.  A literal store resolves to
@@ -3086,27 +3086,27 @@ static void test_store_to_literal_is_a_program_error(void)
 
     {   /* 5.3 ST -- ACC to the literal form */
         mem_write32_phys(sys, CELL, SENTINEL);
-        sys->cpu.ACC = 0x11111111; sys->cpu.ACC_HI = 0x22222222;
-        sys->cpu.TOS = 0x33333333; sys->cpu.B = 0x44444444;
+        sys->cpu->ACC = 0x11111111; sys->cpu->ACC_HI = 0x22222222;
+        sys->cpu->TOS = 0x33333333; sys->cpu->B = 0x44444444;
         mem_write32_phys(sys, CODE, LITFORM(OP_ST));
         LITSTORE(OP_ST, "ST with a literal operand");
         check_eq(mem_read32_phys(sys, CELL), SENTINEL,
                  "ST with a literal operand writes nothing -- 12.8/12.1 makes it "
                  "a program error, and it used to store to a decoded address");
-        check_eq(sys->cpu.ACC, 0x11111111u, "and leaves ACC alone");
+        check_eq(sys->cpu->ACC, 0x11111111u, "and leaves ACC alone");
     }
     {   /* 7.3 STB */
         mem_write32_phys(sys, CELL, SENTINEL);
-        sys->cpu.B = 0x44444444;
+        sys->cpu->B = 0x44444444;
         mem_write32_phys(sys, CODE, LITFORM(OP_STB));
         LITSTORE(OP_STB, "STB with a literal operand");
         check_eq(mem_read32_phys(sys, CELL), SENTINEL,
                  "STB with a literal operand writes nothing");
-        check_eq(sys->cpu.B, 0x44444444u, "and leaves B alone");
+        check_eq(sys->cpu->B, 0x44444444u, "and leaves B alone");
     }
     {   /* 5.5 STUH -- at ACS = 2, so the ACS = 1 check does not fire first */
         mem_write32_phys(sys, CELL, SENTINEL);
-        sys->cpu.ACC = 0x11111111; sys->cpu.ACC_HI = 0x22222222;
+        sys->cpu->ACC = 0x11111111; sys->cpu->ACC_HI = 0x22222222;
         cpu_set_acs(sys, 2);
         mem_write32_phys(sys, CODE, LITFORM(OP_STUH));
         LITSTORE(OP_STUH, "STUH with a literal operand");
@@ -3119,7 +3119,7 @@ static void test_store_to_literal_is_a_program_error(void)
     }
     {   /* 4.5 STXN */
         mem_write32_phys(sys, CELL, SENTINEL);
-        sys->cpu.XNB = 0x00001234u;
+        sys->cpu->XNB = 0x00001234u;
         mem_write32_phys(sys, CODE, LITFORM(OP_STXN));
         LITSTORE(OP_STXN, "STXN with a literal operand");
         check_eq(mem_read32_phys(sys, CELL), SENTINEL,
@@ -3127,7 +3127,7 @@ static void test_store_to_literal_is_a_program_error(void)
     }
     {   /* 4.3 STLN */
         mem_write32_phys(sys, CELL, SENTINEL);
-        sys->cpu.LNB = LNB;
+        sys->cpu->LNB = LNB;
         mem_write32_phys(sys, CODE, LITFORM(OP_STLN));
         LITSTORE(OP_STLN, "STLN with a literal operand");
         check_eq(mem_read32_phys(sys, CELL), SENTINEL,
@@ -3137,7 +3137,7 @@ static void test_store_to_literal_is_a_program_error(void)
     /* And the addressing form that IS legal still stores, so the check is not
      * simply refusing every store. */
     mem_write32_phys(sys, CELL, SENTINEL);
-    sys->cpu.ACC = 0x11111111; sys->cpu.ACC_HI = 0x22222222;
+    sys->cpu->ACC = 0x11111111; sys->cpu->ACC_HI = 0x22222222;
     cpu_set_acs(sys, 2);
     mem_write32_phys(sys, CODE, (((uint32_t)(OP_ST) >> 1) << 25) | (3u << 23)
                                 | (0u << 21) | (2u << 18) | ((((uint32_t)(N) & 0x3FFFFu))>>2));
@@ -3146,8 +3146,8 @@ static void test_store_to_literal_is_a_program_error(void)
      * left it pointing into the trap frame.  Without this the control case
      * addresses LNB+N = 0x30C0 rather than the seeded cell and fails for a
      * reason that has nothing to do with the check under test. */
-    sys->cpu.LNB = LNB;
-    sys->cpu.PC = CODE; cpu_step(sys);
+    sys->cpu->LNB = LNB;
+    sys->cpu->PC = CODE; cpu_step(sys);
     check_eq(mem_read32_phys(sys, CELL), 0x11111111u,
              "ST in its (LNB+N) form still stores the low word -- the check is on "
              "the FORM, not on stores in general");
@@ -3164,7 +3164,7 @@ static void test_accumulator_loads_leave_cc_unaltered(void)
                             | (0u << 21) | ((uint32_t)(kd) << 18) \
                             | nscale((uint32_t)(kd),((uint32_t)(N) & 0x3FFFFu)))
 
-    sys->cpu.LNB = LNB;
+    sys->cpu->LNB = LNB;
     cpu_set_acs(sys, 1);
 
     /* 0x0BADC0DE is positive -> update_psr_flags would give CC = 2.
@@ -3173,71 +3173,71 @@ static void test_accumulator_loads_leave_cc_unaltered(void)
 
     /* ---- 5.1 L (60) ---- */
     mem_write32_phys(sys, LNB + N, POS);
-    sys->cpu.cc = 0x33; sys->cpu.ACC = 0; sys->cpu.PC = CODE;
+    sys->cpu->cc = 0x33; sys->cpu->ACC = 0; sys->cpu->PC = CODE;
     mem_write32_phys(sys, CODE, ACFORM(OP_L, 2));
     cpu_step(sys);
-    check_eq(sys->cpu.ACC, POS, "L (LNB+N) loads the addressed cell");
-    check_eq(sys->cpu.cc, 0x33,
+    check_eq(sys->cpu->ACC, POS, "L (LNB+N) loads the addressed cell");
+    check_eq(sys->cpu->cc, 0x33,
              "L leaves the condition code unaltered -- 5.1 says CC: Unaltered, "
              "and the positive value it just loaded would otherwise have "
              "reported CC = 2");
 
     mem_write32_phys(sys, LNB + N, NEG);
     cpu_set_acs(sys, 1);
-    sys->cpu.cc = 0x33; sys->cpu.ACC = 0; sys->cpu.PC = CODE;
+    sys->cpu->cc = 0x33; sys->cpu->ACC = 0; sys->cpu->PC = CODE;
     mem_write32_phys(sys, CODE, ACFORM(OP_L, 2));
     cpu_step(sys);
-    check_eq(sys->cpu.ACC, NEG, "L loads the cell whose top bit is set");
-    check_eq(sys->cpu.cc, 0x33,
+    check_eq(sys->cpu->ACC, NEG, "L loads the cell whose top bit is set");
+    check_eq(sys->cpu->cc, 0x33,
              "and still leaves CC unaltered -- the other CC code, so a witness "
              "pinned only to the positive case would not have covered it");
 
     /* ---- 5.2 LSS (62) ---- */
     mem_write32_phys(sys, LNB + N, POS);
     cpu_set_acs(sys, 1);
-    sys->cpu.cc = 0x33; sys->cpu.ACC = 0; sys->cpu.ACC_HI = 0x99999999;
-    sys->cpu.PC = CODE;
+    sys->cpu->cc = 0x33; sys->cpu->ACC = 0; sys->cpu->ACC_HI = 0x99999999;
+    sys->cpu->PC = CODE;
     mem_write32_phys(sys, CODE, ACFORM(OP_LSS, 2));
     cpu_step(sys);
-    check_eq(sys->cpu.ACC, POS, "LSS (LNB+N) loads the addressed cell");
+    check_eq(sys->cpu->ACC, POS, "LSS (LNB+N) loads the addressed cell");
     check_eq(cpu_get_acs(sys), 1, "and sets ACS to 32");
-    check_eq(sys->cpu.cc, 0x33,
+    check_eq(sys->cpu->cc, 0x33,
              "LSS leaves the condition code unaltered -- 5.2 says CC: Unaltered "
              "for the LSS/LSD/LSQ group");
 
     mem_write32_phys(sys, LNB + N, NEG);
     cpu_set_acs(sys, 1);
-    sys->cpu.cc = 0x33; sys->cpu.ACC = 0; sys->cpu.ACC_HI = 0x99999999;
-    sys->cpu.PC = CODE;
+    sys->cpu->cc = 0x33; sys->cpu->ACC = 0; sys->cpu->ACC_HI = 0x99999999;
+    sys->cpu->PC = CODE;
     mem_write32_phys(sys, CODE, ACFORM(OP_LSS, 2));
     cpu_step(sys);
-    check_eq(sys->cpu.ACC, NEG, "LSS loads the cell whose top bit is set");
-    check_eq(sys->cpu.cc, 0x33, "and leaves CC unaltered in that form too");
+    check_eq(sys->cpu->ACC, NEG, "LSS loads the cell whose top bit is set");
+    check_eq(sys->cpu->cc, 0x33, "and leaves CC unaltered in that form too");
 
     /* ---- 5.2 LSD (64) ---- */
     mem_write32_phys(sys, LNB + N, POS);
     mem_write32_phys(sys, LNB + N + 4, 0xFEEDFACE);
     cpu_set_acs(sys, 1);
-    sys->cpu.cc = 0x33; sys->cpu.ACC = 0; sys->cpu.ACC_HI = 0x99999999;
-    sys->cpu.PC = CODE;
+    sys->cpu->cc = 0x33; sys->cpu->ACC = 0; sys->cpu->ACC_HI = 0x99999999;
+    sys->cpu->PC = CODE;
     mem_write32_phys(sys, CODE, ACFORM(OP_LSD, 2));
     cpu_step(sys);
-    check_eq(sys->cpu.ACC, POS, "LSD (LNB+N) loads the addressed low word");
-    check_eq(sys->cpu.ACC_HI, 0xFEEDFACE, "and the second word into ACC_HI");
+    check_eq(sys->cpu->ACC, POS, "LSD (LNB+N) loads the addressed low word");
+    check_eq(sys->cpu->ACC_HI, 0xFEEDFACE, "and the second word into ACC_HI");
     check_eq(cpu_get_acs(sys), 2, "and sets ACS to 64");
-    check_eq(sys->cpu.cc, 0x33,
+    check_eq(sys->cpu->cc, 0x33,
              "LSD leaves the condition code unaltered -- 5.2 says CC: Unaltered, "
              "and a 64-bit load has even less arithmetic in it than a 32-bit one");
 
     mem_write32_phys(sys, LNB + N, NEG);
     mem_write32_phys(sys, LNB + N + 4, 0xFEEDFACE);
     cpu_set_acs(sys, 1);
-    sys->cpu.cc = 0x33; sys->cpu.ACC = 0; sys->cpu.ACC_HI = 0x99999999;
-    sys->cpu.PC = CODE;
+    sys->cpu->cc = 0x33; sys->cpu->ACC = 0; sys->cpu->ACC_HI = 0x99999999;
+    sys->cpu->PC = CODE;
     mem_write32_phys(sys, CODE, ACFORM(OP_LSD, 2));
     cpu_step(sys);
-    check_eq(sys->cpu.ACC, NEG, "LSD loads the cell whose top bit is set");
-    check_eq(sys->cpu.cc, 0x33, "and leaves CC unaltered in that form too");
+    check_eq(sys->cpu->ACC, NEG, "LSD loads the cell whose top bit is set");
+    check_eq(sys->cpu->cc, 0x33, "and leaves CC unaltered in that form too");
 
     #undef ACFORM
 }
@@ -3328,7 +3328,7 @@ static void test_sl_loads_the_addressed_cell(void)
     /* Without LNB the (LNB+N) form addresses LNB+N = 0x40, which is zeroed RAM,
      * so the load reads 0 and the witness below would be satisfied by the cell
      * it did NOT mean to read.  Set it before anything else. */
-    sys->cpu.LNB = LNB;
+    sys->cpu->LNB = LNB;
 
     /* The (LNB+N) form.  The cell holds 0x0BADC0DE and the displacement is
      * 0x40; the accumulator must get the former, not the latter.  Every
@@ -3336,15 +3336,15 @@ static void test_sl_loads_the_addressed_cell(void)
      * effects -- SF by ACS, CC unaltered, ACC_HI at ACS = 1 -- are as much
      * about what the instruction did NOT change as about what it did. */
     mem_write32_phys(sys, LNB + N, 0x0BADC0DE);
-    sys->cpu.ACC    = 0x11111111;
-    sys->cpu.ACC_HI = 0x99999999;      /* must survive an ACS = 1 load */
-    sys->cpu.TOS    = 0x22222222;
-    sys->cpu.cc     = 0x33;             /* 5.8: CC unaltered */
-    sys->cpu.SF     = 0x00003000;
+    sys->cpu->ACC    = 0x11111111;
+    sys->cpu->ACC_HI = 0x99999999;      /* must survive an ACS = 1 load */
+    sys->cpu->TOS    = 0x22222222;
+    sys->cpu->cc     = 0x33;             /* 5.8: CC unaltered */
+    sys->cpu->SF     = 0x00003000;
     cpu_set_acs(sys, 1);
     mem_write32_phys(sys, CODE, SLFORM(2));
-    sys->cpu.PC = CODE; cpu_step(sys);
-    check_eq(sys->cpu.ACC, 0x0BADC0DE,
+    sys->cpu->PC = CODE; cpu_step(sys);
+    check_eq(sys->cpu->ACC, 0x0BADC0DE,
              "SL (LNB+N) loads the addressed cell into ACC, not the displacement");
     check_eq(TOSV(sys), 0x11111111,
              "SL links the OLD accumulator into TOS before replacing it");
@@ -3352,30 +3352,30 @@ static void test_sl_loads_the_addressed_cell(void)
     /* Section 5.8 (ocp.pdf p55): operand length is ACS, SF is incremented BY
      * ACS, CC is unaltered and OV is cleared.  SFL.md's row has none of it and
      * the handler did none of it. */
-    check_eq(sys->cpu.SF, 0x3004,
+    check_eq(sys->cpu->SF, 0x3004,
              "SL advances SF by ACS -- it is a STACK instruction and was not "
              "moving SF at all, so it silently built no frame");
-    check_eq(sys->cpu.cc, 0x33,
+    check_eq(sys->cpu->cc, 0x33,
              "SL leaves the condition code unaltered -- 5.8 says CC Unaltered "
              "and the handler was calling update_psr_flags on every load");
-    check_eq(sys->cpu.ACC_HI, 0x99999999,
+    check_eq(sys->cpu->ACC_HI, 0x99999999,
              "and at ACS = 1 leaves ACC_HI alone, the operand being one word");
 
     /* A second cell with a different value, named by a different displacement,
      * so the load is shown to follow the ADDRESS rather than be a constant. */
     mem_write32_phys(sys, LNB + N + 4, 0x0BADF00D);
-    sys->cpu.ACC = 0; sys->cpu.TOS = 0;
+    sys->cpu->ACC = 0; sys->cpu->TOS = 0;
     mem_write32_phys(sys, CODE, SLWORD(OP_SL, 2, N + 4));
-    sys->cpu.PC = CODE; cpu_step(sys);
-    check_eq(sys->cpu.ACC, 0x0BADF00D,
+    sys->cpu->PC = CODE; cpu_step(sys);
+    check_eq(sys->cpu->ACC, 0x0BADF00D,
              "SL (LNB+N+4) loads the OTHER cell -- it follows the address");
 
     /* The literal form: N is the value.  18 bits wide, so this also checks that
      * bits 16-17 survive; the old code read a truncated 16-bit operand. */
-    sys->cpu.ACC = 0; sys->cpu.TOS = 0;
+    sys->cpu->ACC = 0; sys->cpu->TOS = 0;
     mem_write32_phys(sys, CODE, SLWORD(OP_SL, 0, 0x1FFFF));
-    sys->cpu.PC = CODE; cpu_step(sys);
-    check_eq(sys->cpu.ACC, 0x1FFFF,
+    sys->cpu->PC = CODE; cpu_step(sys);
+    check_eq(sys->cpu->ACC, 0x1FFFF,
              "SL with a literal loads the 18-bit N as the value");
     check_eq(TOSV(sys), 0, "and links the old ACC (0) into TOS");
 
@@ -3391,19 +3391,19 @@ static void test_sl_loads_the_addressed_cell(void)
     mem_write32_phys(sys, LNB + N,     0x0BADF00D);
     mem_write32_phys(sys, LNB + N + 4, 0xFEEDFACE);
     cpu_set_acs(sys, 2);
-    sys->cpu.ACC = 0x11111111; sys->cpu.ACC_HI = 0x22222222;
-    sys->cpu.TOS = 0x22222222;
-    sys->cpu.SF = 0x00003000; sys->cpu.cc = 0x33;
+    sys->cpu->ACC = 0x11111111; sys->cpu->ACC_HI = 0x22222222;
+    sys->cpu->TOS = 0x22222222;
+    sys->cpu->SF = 0x00003000; sys->cpu->cc = 0x33;
     mem_write32_phys(sys, CODE, SLFORM(2));
-    sys->cpu.PC = CODE; cpu_step(sys);
-    check_eq(sys->cpu.ACC, 0x0BADF00D,
+    sys->cpu->PC = CODE; cpu_step(sys);
+    check_eq(sys->cpu->ACC, 0x0BADF00D,
              "SL at ACS = 2 loads the first word into ACC");
-    check_eq(sys->cpu.ACC_HI, 0xFEEDFACE,
+    check_eq(sys->cpu->ACC_HI, 0xFEEDFACE,
              "and the second into ACC_HI -- operand length is ACS, so a 64-bit "
              "accumulator loads a 64-bit operand");
-    check_eq(sys->cpu.SF, 0x3008,
+    check_eq(sys->cpu->SF, 0x3008,
              "and SF advances by TWO, because ACS is 2");
-    check_eq(sys->cpu.cc, 0x33, "and CC is still unaltered at ACS = 2");
+    check_eq(sys->cpu->cc, 0x33, "and CC is still unaltered at ACS = 2");
     cpu_set_acs(sys, 1);
 
     check_eq(mem_read32_phys(sys, LNB + N), 0x0BADF00D,
@@ -3426,15 +3426,15 @@ static void test_slb_loads_the_addressed_cell(void)
 
     /* Without LNB the (LNB+N) form addresses LNB+N = 0x40, which is zeroed RAM,
      * so the witness below would be satisfied by a cell it did not mean to read. */
-    sys->cpu.LNB = LNB;
+    sys->cpu->LNB = LNB;
 
     mem_write32_phys(sys, LNB + N, 0x0BADBEEF);
-    sys->cpu.B = 0x11111111;
-    sys->cpu.TOS = 0x22222222;
-    sys->cpu.SF = 0x00003000; sys->cpu.cc = 0x33;
+    sys->cpu->B = 0x11111111;
+    sys->cpu->TOS = 0x22222222;
+    sys->cpu->SF = 0x00003000; sys->cpu->cc = 0x33;
     mem_write32_phys(sys, CODE, SLBWORD(2, N));
-    sys->cpu.PC = CODE; cpu_step(sys);
-    check_eq(sys->cpu.B, 0x0BADBEEF,
+    sys->cpu->PC = CODE; cpu_step(sys);
+    check_eq(sys->cpu->B, 0x0BADBEEF,
              "SLB (LNB+N) loads the addressed cell into B, not the displacement");
     check_eq(TOSV(sys), 0x11111111,
              "SLB links the OLD B into TOS before replacing it");
@@ -3445,10 +3445,10 @@ static void test_slb_loads_the_addressed_cell(void)
      * called update_psr_flags, which is cpu_set_cc.  The figure is a constant
      * 1 word here (B is 32 bits, no ACS), so it is the frame advance and the
      * seeded 0x33 that carry these two checks, not the value. */
-    check_eq(sys->cpu.SF, 0x3004,
+    check_eq(sys->cpu->SF, 0x3004,
              "SLB increments SF by 1 word -- it stacks the intermediate register, "
              "so a program using SLB to build a frame was building nothing");
-    check_eq(sys->cpu.cc, 0x33,
+    check_eq(sys->cpu->cc, 0x33,
              "SLB leaves the condition code unaltered -- 7.2 says CC: Unaltered, "
              "and the call this handler made was annotated 'OV' = 0', naming the "
              "effect 7.2 does state while performing one it does not");
@@ -3456,18 +3456,18 @@ static void test_slb_loads_the_addressed_cell(void)
     /* A second cell, named by a different displacement and holding a different
      * value, so the load is shown to follow the ADDRESS and not be a constant. */
     mem_write32_phys(sys, LNB + N + 4, 0x0BADF00D);
-    sys->cpu.B = 0; sys->cpu.TOS = 0;
+    sys->cpu->B = 0; sys->cpu->TOS = 0;
     mem_write32_phys(sys, CODE, SLBWORD(2, N + 4));
-    sys->cpu.PC = CODE; cpu_step(sys);
-    check_eq(sys->cpu.B, 0x0BADF00D,
+    sys->cpu->PC = CODE; cpu_step(sys);
+    check_eq(sys->cpu->B, 0x0BADF00D,
              "SLB (LNB+N+4) loads the OTHER cell -- it follows the address");
 
     /* The literal form: N is the value, and it is 18 bits wide.  The old code
      * read the truncated 16-bit operand, so 0x1FFFF came back as 0xFFFF. */
-    sys->cpu.B = 0; sys->cpu.TOS = 0;
+    sys->cpu->B = 0; sys->cpu->TOS = 0;
     mem_write32_phys(sys, CODE, SLBWORD(0, 0x1FFFF));
-    sys->cpu.PC = CODE; cpu_step(sys);
-    check_eq(sys->cpu.B, 0x1FFFF,
+    sys->cpu->PC = CODE; cpu_step(sys);
+    check_eq(sys->cpu->B, 0x1FFFF,
              "SLB with a literal loads the 18-bit N as the value, not 16 bits");
     check_eq(TOSV(sys), 0, "and links the old B (0) into TOS");
 
@@ -3491,48 +3491,48 @@ static void test_lb_literal_and_addressed(void)
 
     /* Without LNB the (LNB+N) form addresses LNB+N = 0x40, which is zeroed RAM,
      * so an address-form witness would be satisfied by the wrong cell. */
-    sys->cpu.LNB = LNB;
+    sys->cpu->LNB = LNB;
 
     /* The (LNB+N) form still loads the addressed cell -- the fix must not have
      * broken the case that already worked. */
     mem_write32_phys(sys, LNB + N, 0x0BADBEEF);
-    sys->cpu.B = 0;
-    sys->cpu.cc = 0x33;
+    sys->cpu->B = 0;
+    sys->cpu->cc = 0x33;
     mem_write32_phys(sys, CODE, LBWORD(2, N));
-    sys->cpu.PC = CODE; cpu_step(sys);
-    check_eq(sys->cpu.B, 0x0BADBEEF, "LB (LNB+N) loads the addressed cell");
+    sys->cpu->PC = CODE; cpu_step(sys);
+    check_eq(sys->cpu->B, 0x0BADBEEF, "LB (LNB+N) loads the addressed cell");
 
     /* Order Code 7.1 (ocp.pdf p76, sheet 7.1): "CC: Unaltered".  The handler
      * called update_psr_flags, which is cpu_set_cc exactly, so every LB reported
      * a condition the manual says it does not report -- and the call was
      * annotated "OV' = 0", naming the effect 7.1 does state.  LB has no SF
      * effect (it is not a stack instruction), so CC is the whole of it. */
-    check_eq(sys->cpu.cc, 0x33,
+    check_eq(sys->cpu->cc, 0x33,
              "LB leaves the condition code unaltered -- 7.1 says CC: Unaltered, "
              "and the loaded 0x0BADBEEF would otherwise have reported one");
 
     /* A second cell, so the address form is shown to follow the ADDRESS. */
     mem_write32_phys(sys, LNB + N + 4, 0x0BADF00D);
-    sys->cpu.B = 0;
+    sys->cpu->B = 0;
     mem_write32_phys(sys, CODE, LBWORD(2, N + 4));
-    sys->cpu.PC = CODE; cpu_step(sys);
-    check_eq(sys->cpu.B, 0x0BADF00D, "LB (LNB+N+4) loads the OTHER cell");
+    sys->cpu->PC = CODE; cpu_step(sys);
+    check_eq(sys->cpu->B, 0x0BADF00D, "LB (LNB+N+4) loads the OTHER cell");
 
     /* The literal form: N is the VALUE.  The witness is chosen so the two
      * readings cannot be confused -- the old code read memory at address
      * 0x1FFFF, which is zeroed RAM, and would have loaded 0. */
-    sys->cpu.B = 0;
+    sys->cpu->B = 0;
     mem_write32_phys(sys, CODE, LBWORD(0, 0x1FFFF));
-    sys->cpu.PC = CODE; cpu_step(sys);
-    check_eq(sys->cpu.B, 0x1FFFF,
+    sys->cpu->PC = CODE; cpu_step(sys);
+    check_eq(sys->cpu->B, 0x1FFFF,
              "LB with a literal loads the 18-bit N as the value, "
              "not the contents of address N");
 
     /* And a second literal, nonzero, so the check does not lean on zeroed RAM. */
-    sys->cpu.B = 0;
+    sys->cpu->B = 0;
     mem_write32_phys(sys, CODE, LBWORD(0, 0x0000A5));
-    sys->cpu.PC = CODE; cpu_step(sys);
-    check_eq(sys->cpu.B, 0xA5, "LB literal 0xA5 loads 0xA5");
+    sys->cpu->PC = CODE; cpu_step(sys);
+    check_eq(sys->cpu->B, 0xA5, "LB literal 0xA5 loads 0xA5");
 
     /* LB reads; it must not disturb either cell. */
     check_eq(mem_read32_phys(sys, LNB + N), 0x0BADBEEF,
@@ -3554,7 +3554,7 @@ static void test_slss_loads_and_sets_acs(void)
 
     /* Without LNB the (LNB+N) form addresses LNB+N = 0x40, which is zeroed RAM,
      * so an address-form witness would be satisfied by the wrong cell. */
-    sys->cpu.LNB = LNB;
+    sys->cpu->LNB = LNB;
 
     /* The (LNB+N) form: the cell's contents, not the displacement.  Started
      * from ACS = 64 with ACC_HI set, so both the narrowing and the ACC_HI clear
@@ -3566,23 +3566,23 @@ static void test_slss_loads_and_sets_acs(void)
      * the OLD value, and any CC write shows against the seeded 0x33. */
     mem_write32_phys(sys, LNB + N, 0x0BADC0DE);
     cpu_set_acs(sys, 2);
-    sys->cpu.ACC = 0x11111111; sys->cpu.ACC_HI = 0x99999999; sys->cpu.TOS = 0x22222222;
-    sys->cpu.SF = 0x00003000; sys->cpu.cc = 0x33;
+    sys->cpu->ACC = 0x11111111; sys->cpu->ACC_HI = 0x99999999; sys->cpu->TOS = 0x22222222;
+    sys->cpu->SF = 0x00003000; sys->cpu->cc = 0x33;
     mem_write32_phys(sys, CODE, SLSSWORD(2, N));
-    sys->cpu.PC = CODE;
+    sys->cpu->PC = CODE;
     cpu_step(sys);
-    check_eq(sys->cpu.ACC, 0x0BADC0DE,
+    check_eq(sys->cpu->ACC, 0x0BADC0DE,
              "SLSS (LNB+N) loads the addressed cell into ACC, not the displacement");
     check_eq(cpu_get_acs(sys), 1, "SLSS sets ACS to 32 bits");
-    check_eq(sys->cpu.ACC_HI, 0, "a 32-bit load leaves no upper half");
-    check_eq(mem_read32_phys(sys, sys->cpu.SF - 8u), 0x11111111,
+    check_eq(sys->cpu->ACC_HI, 0, "a 32-bit load leaves no upper half");
+    check_eq(mem_read32_phys(sys, sys->cpu->SF - 8u), 0x11111111,
              "SLSS links the OLD accumulator (two words at ACS = 64, low word first) onto the stack before replacing it");
-    check_eq(sys->cpu.SF, 0x3008,
+    check_eq(sys->cpu->SF, 0x3008,
              "SLSS increments SF by the OLD ACS -- 5.9 says the intermediate "
              "register's contents are stacked, and they were OLD-ACS wide.  The "
              "old ACS here is 2 and the new one is 1, so 2 can only be the old "
              "value; the handler moved the frame not at all");
-    check_eq(sys->cpu.cc, 0x33,
+    check_eq(sys->cpu->cc, 0x33,
              "SLSS leaves the condition code unaltered -- 5.9 says CC: Unaltered, "
              "and the handler called update_psr_flags, which is cpu_set_cc and "
              "nothing else, so the 0.BADC0DE it loaded reported a condition the "
@@ -3591,17 +3591,17 @@ static void test_slss_loads_and_sets_acs(void)
     /* A second cell, named by a different displacement, holding a different
      * value, so the load is shown to follow the ADDRESS. */
     mem_write32_phys(sys, LNB + N + 4, 0x0BADF00D);
-    sys->cpu.ACC = 0; sys->cpu.TOS = 0;
+    sys->cpu->ACC = 0; sys->cpu->TOS = 0;
     mem_write32_phys(sys, CODE, SLSSWORD(2, N + 4));
-    sys->cpu.PC = CODE; cpu_step(sys);
-    check_eq(sys->cpu.ACC, 0x0BADF00D, "SLSS (LNB+N+4) loads the OTHER cell");
+    sys->cpu->PC = CODE; cpu_step(sys);
+    check_eq(sys->cpu->ACC, 0x0BADF00D, "SLSS (LNB+N+4) loads the OTHER cell");
 
     /* The literal form: N is the VALUE, 18 bits wide.  The old code read the
      * truncated 16-bit operand, so 0x1FFFF came back as 0xFFFF. */
-    sys->cpu.ACC = 0; sys->cpu.TOS = 0;
+    sys->cpu->ACC = 0; sys->cpu->TOS = 0;
     mem_write32_phys(sys, CODE, SLSSWORD(0, 0x1FFFF));
-    sys->cpu.PC = CODE; cpu_step(sys);
-    check_eq(sys->cpu.ACC, 0x1FFFF, "SLSS with a literal loads the 18-bit N as the value");
+    sys->cpu->PC = CODE; cpu_step(sys);
+    check_eq(sys->cpu->ACC, 0x1FFFF, "SLSS with a literal loads the 18-bit N as the value");
     check_eq(cpu_get_acs(sys), 1, "and sets ACS to 32 in the literal form too");
 
     /* SLSS reads; it must not disturb either cell. */
@@ -3628,17 +3628,17 @@ static void test_slsd_loads_both_halves(void)
     /* Two distinct words, so it is visible which half came from where. */
     const uint32_t LO = 0x0BADC0DE, HI = 0x1234ABCD;
 
-    sys->cpu.LNB = LNB;   /* without it (LNB+N) addresses 0x40: zeroed RAM */
+    sys->cpu->LNB = LNB;   /* without it (LNB+N) addresses 0x40: zeroed RAM */
     mem_write32_phys(sys, LNB + N, LO);
     mem_write32_phys(sys, LNB + N + 4, HI);
 
     cpu_set_acs(sys, 1);
-    sys->cpu.ACC = 0x11111111; sys->cpu.ACC_HI = 0x99999999; sys->cpu.TOS = 0x22222222;
-    sys->cpu.SF = 0x00003000; sys->cpu.cc = 0x33;
+    sys->cpu->ACC = 0x11111111; sys->cpu->ACC_HI = 0x99999999; sys->cpu->TOS = 0x22222222;
+    sys->cpu->SF = 0x00003000; sys->cpu->cc = 0x33;
     mem_write32_phys(sys, CODE, SLSDWORD(2, N));
-    sys->cpu.PC = CODE; cpu_step(sys);
-    check_eq(sys->cpu.ACC, LO, "SLSD (LNB+N) loads the addressed word into ACC");
-    check_eq(sys->cpu.ACC_HI, HI, "SLSD (LNB+N) loads the SECOND word into ACC_HI");
+    sys->cpu->PC = CODE; cpu_step(sys);
+    check_eq(sys->cpu->ACC, LO, "SLSD (LNB+N) loads the addressed word into ACC");
+    check_eq(sys->cpu->ACC_HI, HI, "SLSD (LNB+N) loads the SECOND word into ACC_HI");
     check_eq(cpu_get_acs(sys), 2, "SLSD sets ACS to 64 bits");
     check_eq(TOSV(sys), 0x11111111,
              "SLSD links the OLD accumulator into TOS before replacing it");
@@ -3650,11 +3650,11 @@ static void test_slsd_loads_both_halves(void)
      * would be the new ACS, which is the half of the sentence that is easy to
      * get backwards.  The CC check is against a seeded 0x33 because
      * update_psr_flags -- which the handler called -- is cpu_set_cc exactly. */
-    check_eq(sys->cpu.SF, 0x3004,
+    check_eq(sys->cpu->SF, 0x3004,
              "SLSD increments SF by the OLD ACS, not the new one -- the stacked "
              "item is old-ACS wide, so SF moves by 1 here even though the operand "
              "just loaded was 64 bits");
-    check_eq(sys->cpu.cc, 0x33,
+    check_eq(sys->cpu->cc, 0x33,
              "SLSD leaves the condition code unaltered -- 5.9 says CC: Unaltered, "
              "and this call sat in the handler only because op_lsd makes the same "
              "one.  A previous session flagged it as needing the manual to "
@@ -3662,21 +3662,21 @@ static void test_slsd_loads_both_halves(void)
 
     /* The literal form, which the oracle uses (PSF1(SLSD,0,1),
      * imp8004.imp:7012).  N is 18 bits and cannot fill 64, so it zero-extends. */
-    sys->cpu.ACC = 0xDEADBEEF; sys->cpu.ACC_HI = 0xCAFEBABE; sys->cpu.TOS = 0;
+    sys->cpu->ACC = 0xDEADBEEF; sys->cpu->ACC_HI = 0xCAFEBABE; sys->cpu->TOS = 0;
     mem_write32_phys(sys, CODE, SLSDWORD(0, 0x1FFFF));
-    sys->cpu.PC = CODE; cpu_step(sys);
-    check_eq(sys->cpu.ACC_HI, 0x1FFFF, "SLSD literal loads the 18-bit N into ACC_HI, the less significant word");
-    check_eq(sys->cpu.ACC, 0, "and zero-extends: a literal has no upper half");
+    sys->cpu->PC = CODE; cpu_step(sys);
+    check_eq(sys->cpu->ACC_HI, 0x1FFFF, "SLSD literal loads the 18-bit N into ACC_HI, the less significant word");
+    check_eq(sys->cpu->ACC, 0, "and zero-extends: a literal has no upper half");
     check_eq(cpu_get_acs(sys), 2, "and sets ACS to 64 in the literal form too");
 
     /* A second cell, to show the load follows the ADDRESS. */
     mem_write32_phys(sys, LNB + N + 8, 0x0BADF00D);
     mem_write32_phys(sys, LNB + N + 12, 0xFEEDFACE);
-    sys->cpu.ACC = 0; sys->cpu.ACC_HI = 0; sys->cpu.TOS = 0;
+    sys->cpu->ACC = 0; sys->cpu->ACC_HI = 0; sys->cpu->TOS = 0;
     mem_write32_phys(sys, CODE, SLSDWORD(2, N + 8));
-    sys->cpu.PC = CODE; cpu_step(sys);
-    check_eq(sys->cpu.ACC, 0x0BADF00D, "SLSD (LNB+N+8) loads the other cell's low word");
-    check_eq(sys->cpu.ACC_HI, 0xFEEDFACE,
+    sys->cpu->PC = CODE; cpu_step(sys);
+    check_eq(sys->cpu->ACC, 0x0BADF00D, "SLSD (LNB+N+8) loads the other cell's low word");
+    check_eq(sys->cpu->ACC_HI, 0xFEEDFACE,
              "SLSD (LNB+N+8) loads the other cell's high word -- it follows the "
              "address, and pairs the two words it finds there");
 
@@ -3696,15 +3696,15 @@ static void test_slsq_refuses_without_touching_state(void)
     const uint32_t CODE = 0x00006000;
 
     cpu_set_acs(sys, 1);
-    sys->cpu.ACC = 0x11111111;
-    sys->cpu.ACC_HI = 0x22222222;
-    sys->cpu.TOS = 0x33333333;
+    sys->cpu->ACC = 0x11111111;
+    sys->cpu->ACC_HI = 0x22222222;
+    sys->cpu->TOS = 0x33333333;
     mem_write32_phys(sys, CODE, ((((uint32_t)(OP_SLSQ >> 1)) << 25 | (3u << 23)) | 0x1FFFFu));
-    sys->cpu.PC = CODE;
+    sys->cpu->PC = CODE;
     cpu_step(sys);
 
     check_eq(cpu_get_acs(sys), 3, "SLSQ sets ACS = 128");
-    check(sys->cpu.trap_depth == 0, "SLSQ no longer refuses: it stacks the old ACC and loads four words");
+    check(sys->cpu->trap_depth == 0, "SLSQ no longer refuses: it stacks the old ACC and loads four words");
 }
 
 /* LDA (72) and LDTB (74) are documented as 64-BIT descriptor loads --
@@ -3744,42 +3744,42 @@ static void test_lda_ldtb_and_std_handle_descriptor_halves(void)
     const uint32_t CLS = ED(0x1u | (5u << 2) | (0x1234u << 8));
     const uint32_t ADDR = 0x0000ABCDu;
 
-    sys->cpu.LNB = LNB;   /* without it (LNB+N) addresses 0x40: zeroed RAM */
+    sys->cpu->LNB = LNB;   /* without it (LNB+N) addresses 0x40: zeroed RAM */
     cpu_set_acs(sys, 1);
 
     /* --- LDA: loads the ADDRESS half (DR_HI), leaves the classification --- */
     mem_write32_phys(sys, LNB + N, ADDR);
-    sys->cpu.DR = CLS; sys->cpu.DR_HI = 0xDEADBEEF; sys->cpu.cc = 0x5A;
+    sys->cpu->DR = CLS; sys->cpu->DR_HI = 0xDEADBEEF; sys->cpu->cc = 0x5A;
     mem_write32_phys(sys, CODE, DESCW(OP_LDA, N));
-    sys->cpu.PC = CODE; cpu_step(sys);
-    check_eq(sys->cpu.DR_HI, ADDR, "LDA loads the operand into DR's low half");
-    check_eq(sys->cpu.DR, CLS, "LDA leaves the classification half unaltered");
-    check_eq(sys->cpu.cc, 0x5A, "LDA leaves CC unaltered -- the manual says so");
+    sys->cpu->PC = CODE; cpu_step(sys);
+    check_eq(sys->cpu->DR_HI, ADDR, "LDA loads the operand into DR's low half");
+    check_eq(sys->cpu->DR, CLS, "LDA leaves the classification half unaltered");
+    check_eq(sys->cpu->cc, 0x5A, "LDA leaves CC unaltered -- the manual says so");
 
     /* --- LDTB: loads the CLASSIFICATION half (DR), leaves the address --- */
     mem_write32_phys(sys, LNB + N, CLS);
-    sys->cpu.DR = 0xAAAAAAAA; sys->cpu.DR_HI = ADDR; sys->cpu.cc = 0x5A;
+    sys->cpu->DR = 0xAAAAAAAA; sys->cpu->DR_HI = ADDR; sys->cpu->cc = 0x5A;
     mem_write32_phys(sys, CODE, DESCW(OP_LDTB, N));
-    sys->cpu.PC = CODE; cpu_step(sys);
-    check_eq(sys->cpu.DR, CLS, "LDTB loads the operand into DR's high half");
-    check_eq(sys->cpu.DR_HI, ADDR, "LDTB leaves the address half unaltered");
-    check_eq(sys->cpu.cc, 0x5A, "LDTB leaves CC unaltered -- the manual says so");
+    sys->cpu->PC = CODE; cpu_step(sys);
+    check_eq(sys->cpu->DR, CLS, "LDTB loads the operand into DR's high half");
+    check_eq(sys->cpu->DR_HI, ADDR, "LDTB leaves the address half unaltered");
+    check_eq(sys->cpu->cc, 0x5A, "LDTB leaves CC unaltered -- the manual says so");
 
     /* LDTB and LDA must load DIFFERENT halves of the same two words. */
     mem_write32_phys(sys, LNB + N, CLS);
     mem_write32_phys(sys, LNB + N + 4, ADDR);
-    sys->cpu.DR = 0; sys->cpu.DR_HI = 0;
+    sys->cpu->DR = 0; sys->cpu->DR_HI = 0;
     mem_write32_phys(sys, CODE, DESCW(OP_LDTB, N));
-    sys->cpu.PC = CODE; cpu_step(sys);
-    check_eq(sys->cpu.DR, CLS, "LDTB on a two-word descriptor takes the first word");
-    check_eq(sys->cpu.DR_HI, 0, "and leaves the second word's slot alone");
+    sys->cpu->PC = CODE; cpu_step(sys);
+    check_eq(sys->cpu->DR, CLS, "LDTB on a two-word descriptor takes the first word");
+    check_eq(sys->cpu->DR_HI, 0, "and leaves the second word's slot alone");
 
     /* --- STD: stores BOTH words --- */
-    sys->cpu.DR = CLS; sys->cpu.DR_HI = ADDR;
+    sys->cpu->DR = CLS; sys->cpu->DR_HI = ADDR;
     mem_write32_phys(sys, LNB + N, 0x00000000);
     mem_write32_phys(sys, LNB + N + 4, 0x00000000);
     mem_write32_phys(sys, CODE, DESCW(OP_STD, N));
-    sys->cpu.PC = CODE; cpu_step(sys);
+    sys->cpu->PC = CODE; cpu_step(sys);
     check_eq(mem_read32_phys(sys, LNB + N), CLS,
              "STD stores DR's low word -- the old handler did this too");
     check_eq(mem_read32_phys(sys, LNB + N + 4), ADDR,
@@ -3804,18 +3804,18 @@ static void test_lda_ldtb_literal_loads_the_value(void)
     /* A cell holding something else, so an address read would be visible. */
     mem_write32_phys(sys, N, 0x11111111u);
 
-    sys->cpu.DR_HI = 0; sys->cpu.DR = 0x22222222u; sys->cpu.cc = 0x5A;
+    sys->cpu->DR_HI = 0; sys->cpu->DR = 0x22222222u; sys->cpu->cc = 0x5A;
     mem_write32_phys(sys, CODE, LITLD(OP_LDA));
-    sys->cpu.PC = CODE; cpu_step(sys);
-    check_eq(sys->cpu.DR_HI, N, "LDA with k\"=0 loads the literal N into DR's low half");
-    check_eq(sys->cpu.DR, 0x22222222u, "and leaves the classification half alone");
+    sys->cpu->PC = CODE; cpu_step(sys);
+    check_eq(sys->cpu->DR_HI, N, "LDA with k\"=0 loads the literal N into DR's low half");
+    check_eq(sys->cpu->DR, 0x22222222u, "and leaves the classification half alone");
 
-    sys->cpu.DR = 0; sys->cpu.DR_HI = 0x33333333u;
+    sys->cpu->DR = 0; sys->cpu->DR_HI = 0x33333333u;
     mem_write32_phys(sys, CODE, LITLD(OP_LDTB));
-    sys->cpu.PC = CODE; cpu_step(sys);
-    check_eq(sys->cpu.DR, N, "LDTB with k\"=0 loads the literal N into DR's high half");
-    check_eq(sys->cpu.DR_HI, 0x33333333u, "and leaves the address half alone");
-    check_eq(sys->cpu.cc, 0x5A, "and neither changes CC");
+    sys->cpu->PC = CODE; cpu_step(sys);
+    check_eq(sys->cpu->DR, N, "LDTB with k\"=0 loads the literal N into DR's high half");
+    check_eq(sys->cpu->DR_HI, 0x33333333u, "and leaves the address half alone");
+    check_eq(sys->cpu->cc, 0x5A, "and neither changes CC");
     check_eq(mem_read32_phys(sys, N), 0x11111111u, "and neither writes memory");
 
     #undef LITLD
@@ -3877,13 +3877,13 @@ static void test_lln_reads_its_descriptor(void)
         /* Fig 22: SSN in bits 0-13, LNB in bits 14-29. */
         mem_write32_phys(sys, ITEM, (SSN << 18) | new_lnb);
         mem_write32_phys(sys, CODE, LLN_WORD);
-        sys->cpu.LNB = ITEM;                 /* `.L 0` reads the item at LNB + 0 */
-        sys->cpu.SF  = 0x00003000;            /* above new_lnb, so 8.3 passes */
+        sys->cpu->LNB = ITEM;                 /* `.L 0` reads the item at LNB + 0 */
+        sys->cpu->SF  = 0x00003000;            /* above new_lnb, so 8.3 passes */
         cpu_set_pc(sys, CODE);
-        sys->cpu.trap_depth = 0;
+        sys->cpu->trap_depth = 0;
         cpu_step(sys);
-        check_eq(sys->cpu.trap_depth, 0, "LLN did not trap");
-        check_eq(sys->cpu.LNB, new_lnb,
+        check_eq(sys->cpu->trap_depth, 0, "LLN did not trap");
+        check_eq(sys->cpu->LNB, new_lnb,
                  "LLN loaded LNB from the descriptor at LNB+0 -- it could never load "
                  "one before, because the operand it read was always zero");
         free_system(sys);
@@ -3897,14 +3897,14 @@ static void test_lln_reads_its_descriptor(void)
         system_t *sys = make_system();
         mem_write32_phys(sys, ITEM, (SSN + 1u) | (0x00002000u << 14));
         mem_write32_phys(sys, CODE, LLN_WORD);
-        sys->cpu.LNB = ITEM;
-        sys->cpu.SF  = 0x00003000;
+        sys->cpu->LNB = ITEM;
+        sys->cpu->SF  = 0x00003000;
         cpu_set_pc(sys, CODE);
-        sys->cpu.trap_depth = 0;
+        sys->cpu->trap_depth = 0;
         cpu_step(sys);
-        check(sys->cpu.trap_depth > 0,
+        check(sys->cpu->trap_depth > 0,
               "LLN with a non-SSN descriptor takes program error 8.2");
-        uint32_t fp = mmu_translate(sys, sys->cpu.system_stack_ptr);
+        uint32_t fp = mmu_translate(sys, sys->cpu->system_stack_ptr);
         check_eq(mem_read32_phys(sys, fp + TRAP_OFFSET_PREV_LNB), ITEM,
                  "and LNB is unaltered -- the frame records the original");
         free_system(sys);
@@ -3915,14 +3915,14 @@ static void test_lln_reads_its_descriptor(void)
         system_t *sys = make_system();
         mem_write32_phys(sys, ITEM, SSN | (0x00004000u << 14));
         mem_write32_phys(sys, CODE, LLN_WORD);
-        sys->cpu.LNB = ITEM;
-        sys->cpu.SF  = 0x00003000;            /* the descriptor's LNB is ABOVE SF */
+        sys->cpu->LNB = ITEM;
+        sys->cpu->SF  = 0x00003000;            /* the descriptor's LNB is ABOVE SF */
         cpu_set_pc(sys, CODE);
-        sys->cpu.trap_depth = 0;
+        sys->cpu->trap_depth = 0;
         cpu_step(sys);
-        check(sys->cpu.trap_depth > 0,
+        check(sys->cpu->trap_depth > 0,
               "LLN with an LNB not below SF takes program error 8.3");
-        uint32_t fp = mmu_translate(sys, sys->cpu.system_stack_ptr);
+        uint32_t fp = mmu_translate(sys, sys->cpu->system_stack_ptr);
         check_eq(mem_read32_phys(sys, fp + TRAP_OFFSET_PREV_LNB), ITEM,
                  "and LNB is unaltered there too");
         free_system(sys);
@@ -3937,11 +3937,11 @@ static void test_lln_reads_its_descriptor(void)
         const uint32_t lnb = 0x00002A50;
         mem_write32_phys(sys, ITEM, (SSN << 18) | lnb);
         mem_write32_phys(sys, CODE, LLN_WORD);
-        sys->cpu.LNB = ITEM;
-        sys->cpu.SF  = 0x00003000;
+        sys->cpu->LNB = ITEM;
+        sys->cpu->SF  = 0x00003000;
         cpu_set_pc(sys, CODE);
         cpu_step(sys);
-        check_eq(sys->cpu.LNB, lnb,
+        check_eq(sys->cpu->LNB, lnb,
                  "LLN installs the descriptor's own displacement, not a value of 0..3");
         free_system(sys);
     }
@@ -3979,46 +3979,46 @@ static void test_ld_loads_a_whole_descriptor_and_sets_cc(void)
     const uint32_t DESC_LO = (1u << 30) | (5u << 2) | (0x1234u << 8);   /* type 1: Type is bits 0-1, the MOST significant two */
     const uint32_t DESC_HI = 0x0000ABCDu;
 
-    sys->cpu.LNB = LNB;   /* without it (LNB+N) addresses 0x40: zeroed RAM */
+    sys->cpu->LNB = LNB;   /* without it (LNB+N) addresses 0x40: zeroed RAM */
     mem_write32_phys(sys, LNB + N,     DESC_LO);
     mem_write32_phys(sys, LNB + N + 4, DESC_HI);
 
     /* --- LD --- */
     cpu_set_acs(sys, 1);
-    sys->cpu.DR = 0xAAAAAAAA; sys->cpu.DR_HI = 0xBBBBBBBB; sys->cpu.cc = 0xFF;
+    sys->cpu->DR = 0xAAAAAAAA; sys->cpu->DR_HI = 0xBBBBBBBB; sys->cpu->cc = 0xFF;
     mem_write32_phys(sys, CODE, DESCWORD(OP_LD, N));
-    sys->cpu.PC = CODE; cpu_step(sys);
-    check_eq(sys->cpu.DR, DESC_LO, "LD loads bits 0-31 of the descriptor");
-    check_eq(sys->cpu.DR_HI, DESC_HI,
+    sys->cpu->PC = CODE; cpu_step(sys);
+    check_eq(sys->cpu->DR, DESC_LO, "LD loads bits 0-31 of the descriptor");
+    check_eq(sys->cpu->DR_HI, DESC_HI,
              "LD loads bits 32-63 too -- it is a 64-bit operand, and the old "
              "handler dropped this word and reported half a descriptor");
-    check_eq(sys->cpu.cc, 1, "LD sets CC to the descriptor's Type (bits 0-1)");
+    check_eq(sys->cpu->cc, 1, "LD sets CC to the descriptor's Type (bits 0-1)");
 
     /* CC must track Type, not be stuck.  Type 2 = bits 0-1 (MS end) = 10. */
     mem_write32_phys(sys, LNB + N, (DESC_LO & ~(3u << 30)) | (2u << 30));
-    sys->cpu.cc = 0xFF;
-    sys->cpu.PC = CODE; cpu_step(sys);
-    check_eq(sys->cpu.cc, 2, "LD sets CC = 2 for a type 2 descriptor");
+    sys->cpu->cc = 0xFF;
+    sys->cpu->PC = CODE; cpu_step(sys);
+    check_eq(sys->cpu->cc, 2, "LD sets CC = 2 for a type 2 descriptor");
 
     /* --- LDRL: the address field is augmented by the operand's own address --- */
     mem_write32_phys(sys, LNB + N,     DESC_LO);
     mem_write32_phys(sys, LNB + N + 4, DESC_HI);
-    sys->cpu.DR = 0; sys->cpu.DR_HI = 0xFFFFFFFFu; sys->cpu.cc = 0xFF;
+    sys->cpu->DR = 0; sys->cpu->DR_HI = 0xFFFFFFFFu; sys->cpu->cc = 0xFF;
     mem_write32_phys(sys, CODE, DESCWORD(OP_LDRL, N));
-    sys->cpu.PC = CODE; cpu_step(sys);
-    check_eq(sys->cpu.DR, DESC_LO, "LDRL loads the descriptor's low word unchanged");
-    check_eq(sys->cpu.DR_HI, DESC_HI + (LNB + N),
+    sys->cpu->PC = CODE; cpu_step(sys);
+    check_eq(sys->cpu->DR, DESC_LO, "LDRL loads the descriptor's low word unchanged");
+    check_eq(sys->cpu->DR_HI, DESC_HI + (LNB + N),
              "LDRL augments the address field (DR_HI) by the operand's own byte "
              "address -- the old handler did no addition at all");
-    check_eq(sys->cpu.cc, 1, "LDRL also sets CC to the descriptor type");
+    check_eq(sys->cpu->cc, 1, "LDRL also sets CC to the descriptor type");
 
     /* Carry out of the address field is ignored, so the wrap is a plain uint32
      * one: a descriptor whose address field is near the top must not fault or
      * saturate. */
     mem_write32_phys(sys, LNB + N + 4, 0xFFFFFFF0u);
-    sys->cpu.DR_HI = 0; sys->cpu.cc = 0xFF;
-    sys->cpu.PC = CODE; cpu_step(sys);
-    check_eq(sys->cpu.DR_HI, (uint32_t)(0xFFFFFFF0u + (LNB + N)),
+    sys->cpu->DR_HI = 0; sys->cpu->cc = 0xFF;
+    sys->cpu->PC = CODE; cpu_step(sys);
+    check_eq(sys->cpu->DR_HI, (uint32_t)(0xFFFFFFF0u + (LNB + N)),
              "LDRL's carry out of the address field is ignored, not trapped");
 
     /* Neither instruction writes the descriptor back.  The cell holds DESC_LO:
@@ -4059,7 +4059,7 @@ static void test_ldb_inserts_the_bound_field(void)
     #define LDBW(n) ((((uint32_t)(OP_LDB) >> 1) << 25) | (3u << 23) | (2u << 18) \
                     | ((((uint32_t)(n) & 0x3FFFFu))>>2))
 
-    sys->cpu.LNB = LNB;
+    sys->cpu->LNB = LNB;
     cpu_set_acs(sys, 1);
 
     /* DR = 0xAABBCCDD, operand = 0x11223344.
@@ -4068,34 +4068,34 @@ static void test_ldb_inserts_the_bound_field(void)
      * byte, are kept = 0xAA.  So DR' = 0xAA223344.
      * DR_HI must not move, and CC must not move. */
     mem_write32_phys(sys, LNB + N, 0x11223344);
-    sys->cpu.DR = 0xAABBCCDDu;
-    sys->cpu.DR_HI = 0x5A5A5A5Au;
-    sys->cpu.cc = 0x3C;
+    sys->cpu->DR = 0xAABBCCDDu;
+    sys->cpu->DR_HI = 0x5A5A5A5Au;
+    sys->cpu->cc = 0x3C;
     mem_write32_phys(sys, CODE, LDBW(N));
-    sys->cpu.PC = CODE; cpu_step(sys);
-    check_eq(sys->cpu.DR, 0xAA223344u,
+    sys->cpu->PC = CODE; cpu_step(sys);
+    check_eq(sys->cpu->DR, 0xAA223344u,
              "LDB puts the operand's low 24 bits in DR bits 8-31 and keeps the type byte, DR bits 0-7");
-    check_eq(sys->cpu.DR_HI, 0x5A5A5A5Au,
+    check_eq(sys->cpu->DR_HI, 0x5A5A5A5Au,
              "LDB leaves the rest of the descriptor alone");
-    check_eq(sys->cpu.cc, 0x3C, "LDB leaves CC unaltered -- the manual says so");
+    check_eq(sys->cpu->cc, 0x3C, "LDB leaves CC unaltered -- the manual says so");
 
     /* Operand bits 24-31 are ignored: two operands differing only there must
      * produce the same DR.  PC is reset before each step -- cpu_step advances
      * it, so stepping twice without that would run whatever comes next and make
      * both sides of the comparison vacuously zero. */
     mem_write32_phys(sys, LNB + N, 0x11223344);
-    sys->cpu.DR = 0; sys->cpu.PC = CODE; cpu_step(sys);
-    uint32_t first = sys->cpu.DR;
+    sys->cpu->DR = 0; sys->cpu->PC = CODE; cpu_step(sys);
+    uint32_t first = sys->cpu->DR;
     mem_write32_phys(sys, LNB + N, 0xFF223344u);
-    sys->cpu.DR = 0; sys->cpu.PC = CODE; cpu_step(sys);
-    check_eq(sys->cpu.DR, first,
+    sys->cpu->DR = 0; sys->cpu->PC = CODE; cpu_step(sys);
+    check_eq(sys->cpu->DR, first,
              "LDB ignores operand bits 0-7 (the top byte) -- only the low 24 bits are used");
     check(first != 0, "and that comparison was not vacuous -- the operand is loaded");
 
     /* The field is not shifted: the operand's low byte stays the low byte of DR. */
     mem_write32_phys(sys, LNB + N, 0x000000FF);
-    sys->cpu.DR = 0; sys->cpu.PC = CODE; cpu_step(sys);
-    check_eq(sys->cpu.DR, 0x000000FFu,
+    sys->cpu->DR = 0; sys->cpu->PC = CODE; cpu_step(sys);
+    check_eq(sys->cpu->DR, 0x000000FFu,
              "LDB does not shift the 24-bit field: the operand's low byte is DR's low byte");
 
     #undef LDBW
@@ -4148,34 +4148,34 @@ static void test_asf_treats_its_operand_as_signed(void)
      * at here, so every shrink below 0x3000 now traps with "the new SF would not be
      * greater than LNB" -- which is the machine behaving correctly, not the handler.
      * A frame base below the shrink target is what a real program would have. */
-    sys->cpu.LNB = 0x00001000;
+    sys->cpu->LNB = 0x00001000;
 
     /* A positive displacement: SF moves forward by that many words. */
-    sys->cpu.SF = 0x00003000;
+    sys->cpu->SF = 0x00003000;
     mem_write32_phys(sys, CODE, ASFW(5));
-    sys->cpu.PC = CODE; cpu_step(sys);
-    check_eq(sys->cpu.SF, 0x3014, "ASF adds a positive word count to SF");
+    sys->cpu->PC = CODE; cpu_step(sys);
+    check_eq(sys->cpu->SF, 0x3014, "ASF adds a positive word count to SF");
 
     /* A negative one: SF must move BACK.  -10 as an 18-bit literal is 0x3FFF6. */
-    sys->cpu.SF = 0x00003000;
+    sys->cpu->SF = 0x00003000;
     mem_write32_phys(sys, CODE, ASFW((uint32_t)(int32_t)-10 & 0x3FFFFu));
-    sys->cpu.PC = CODE; cpu_step(sys);
-    check_eq(sys->cpu.SF, 0x2FD8,
+    sys->cpu->PC = CODE; cpu_step(sys);
+    check_eq(sys->cpu->SF, 0x2FD8,
              "ASF adds a NEGATIVE word count to SF -- the manual says the "
              "operand is 'regarded as a signed number (of words)', and an "
              "unsigned add would have moved SF forwards by 262134");
 
     /* And a negative one large enough that no accidental wrap agrees. */
-    sys->cpu.SF = 0x00008000;
+    sys->cpu->SF = 0x00008000;
     mem_write32_phys(sys, CODE, ASFW((uint32_t)(int32_t)-4096 & 0x3FFFFu));
-    sys->cpu.PC = CODE; cpu_step(sys);
-    check_eq(sys->cpu.SF, 0x4000, "ASF -4096 takes SF back 4096 words");
+    sys->cpu->PC = CODE; cpu_step(sys);
+    check_eq(sys->cpu->SF, 0x4000, "ASF -4096 takes SF back 4096 words");
 
     /* Displacement 0 is the identity. */
-    sys->cpu.SF = 0x00003000;
+    sys->cpu->SF = 0x00003000;
     mem_write32_phys(sys, CODE, ASFW(0));
-    sys->cpu.PC = CODE; cpu_step(sys);
-    check_eq(sys->cpu.SF, 0x00003000, "ASF 0 leaves SF alone");
+    sys->cpu->PC = CODE; cpu_step(sys);
+    check_eq(sys->cpu->SF, 0x00003000, "ASF 0 leaves SF alone");
 
     #undef ASFW
 }
@@ -4210,16 +4210,16 @@ static void test_stack_descriptor_round_trips(void)
     #define STLNW(n) ((((uint32_t)(OP_STLN) >> 1) << 25) | (3u << 23) | (2u << 18) \
                       | ((((uint32_t)(n) & 0x3FFFFu))>>2))
     cpu_set_acs(sys, 1);
-    sys->cpu.LNB = LNB;
+    sys->cpu->LNB = LNB;
 
     /* Drive the real instruction -- STLN -- rather than the helper, so what is
      * checked is the word the store actually writes. */
     uint16_t probes[] = { 0x0000, 0x0001, 0x3FFF, 0x4000, 0x3000, 0xFFFF, 0x1234, 0xABCD };
     for (unsigned i = 0; i < sizeof probes / sizeof probes[0]; i++) {
         uint32_t lnb = probes[i];
-        sys->cpu.LNB = lnb;
+        sys->cpu->LNB = lnb;
         mem_write32_phys(sys, CODE, STLNW(N));
-        sys->cpu.PC = CODE;
+        sys->cpu->PC = CODE;
         cpu_step(sys);
 
         uint32_t d = mem_read32_phys(sys, lnb + N);   /* STLN wrote at (LNB+N) with LNB = lnb */
@@ -4249,19 +4249,19 @@ static void test_stack_descriptor_full_address(void)
 
     /* LNB and SF as ACT leaves them: a segment number in the top bits.  0x00140000 is the
      * identity-mapped segment 5, so the item can be read back without a segment table. */
-    sys->cpu.SSN = 5;
-    sys->cpu.LNB = 0x00140000u;
-    sys->cpu.SF  = 0x0014001Cu;
+    sys->cpu->SSN = 5;
+    sys->cpu->LNB = 0x00140000u;
+    sys->cpu->SF  = 0x0014001Cu;
     mem_write32_phys(sys, CODE, STACKW(OP_STLN, N));
-    sys->cpu.PC = CODE;
+    sys->cpu->PC = CODE;
     cpu_step(sys);
     check_eq(mem_read32_phys(sys, 0x00140000u + N), 0x00140000u,
              "STLN of a full-address LNB stores that address: SSN 5 on top, displacement below");
 
-    sys->cpu.LNB = 0x00140000u;
-    sys->cpu.SF  = 0x0014001Cu;
+    sys->cpu->LNB = 0x00140000u;
+    sys->cpu->SF  = 0x0014001Cu;
     mem_write32_phys(sys, CODE, STACKW(OP_STSF, N));
-    sys->cpu.PC = CODE;
+    sys->cpu->PC = CODE;
     cpu_step(sys);
     uint32_t d = mem_read32_phys(sys, 0x00140000u + N);
     check_eq(d & 0xFFFC0000u, 0x00140000u, "STSF of a full-address SF: the stack segment is in the top 14 bits");
@@ -4290,19 +4290,19 @@ static void test_stxn_expands_xnb_to_a_byte_address(void)
     #define STXNW(n) ((((uint32_t)(OP_STXN) >> 1) << 25) | (3u << 23) | (2u << 18) \
                       | ((((uint32_t)(n) & 0x3FFFFu))>>2))
     cpu_set_acs(sys, 1);
-    sys->cpu.LNB = LNB;
+    sys->cpu->LNB = LNB;
 
     /* XNB is held as a byte address (every (XNB+N) operand is XNB + 4N), so STXN stores it as is. */
-    sys->cpu.XNB = 0x00000F00u;
+    sys->cpu->XNB = 0x00000F00u;
     mem_write32_phys(sys, CODE, STXNW(N));
-    sys->cpu.PC = CODE; cpu_step(sys);
+    sys->cpu->PC = CODE; cpu_step(sys);
     check_eq(mem_read32_phys(sys, LNB + N), 0x00000F00u,
              "STXN stores XNB, a byte address, unchanged");
 
     /* A second value, to show it follows XNB rather than being a constant. */
-    sys->cpu.XNB = 0x000048D0u;
+    sys->cpu->XNB = 0x000048D0u;
     mem_write32_phys(sys, CODE, STXNW(N));
-    sys->cpu.PC = CODE; cpu_step(sys);
+    sys->cpu->PC = CODE; cpu_step(sys);
     check_eq(mem_read32_phys(sys, LNB + N), 0x000048D0u,
              "and it follows XNB: 0x48D0 stays 0x48D0");
 
@@ -4314,13 +4314,13 @@ static void test_stxn_expands_xnb_to_a_byte_address(void)
 
     /* And a plain ST must still leave XNB alone: the shift is on the stored
      * operand, not on the register. */
-    sys->cpu.XNB = 0x00009999u;
-    sys->cpu.ACC = 0x0BADF00D;          /* set, so "unmodified" means something */
-    sys->cpu.ACC_HI = 0;
+    sys->cpu->XNB = 0x00009999u;
+    sys->cpu->ACC = 0x0BADF00D;          /* set, so "unmodified" means something */
+    sys->cpu->ACC_HI = 0;
     mem_write32_phys(sys, LNB + N, 0xDEADBEEF);
     mem_write32_phys(sys, CODE, ((uint32_t)(OP_ST) >> 1) << 25 | (3u << 23) | (2u << 18) | ((N)>>2));
-    sys->cpu.PC = CODE; cpu_step(sys);
-    check_eq(sys->cpu.XNB, 0x00009999u, "an ordinary ST does not touch XNB");
+    sys->cpu->PC = CODE; cpu_step(sys);
+    check_eq(sys->cpu->XNB, 0x00009999u, "an ordinary ST does not touch XNB");
     check_eq(mem_read32_phys(sys, LNB + N), 0x0BADF00Du,
              "and stores ACC unmodified -- the shift belongs to STXN only");
 
@@ -4356,37 +4356,37 @@ static void test_lxn_loads_thirty_bits_without_shifting(void)
                     | ((((uint32_t)(n) & 0x3FFFFu))>>2))
     #define LXNLIT(n) ((((uint32_t)(OP_LXN) >> 1) << 25 | (3u << 23)) | ((uint32_t)(n) & 0x3FFFFu))
     cpu_set_acs(sys, 1);
-    sys->cpu.LNB = LNB;
+    sys->cpu->LNB = LNB;
 
     /* Literal: an 18-bit N that a 16-bit truncation would damage. */
-    sys->cpu.XNB = 0;
+    sys->cpu->XNB = 0;
     mem_write32_phys(sys, CODE, LXNLIT(0x1ABCDu));
-    sys->cpu.PC = CODE; cpu_step(sys);
-    check_eq(sys->cpu.XNB, 0x1ABCCu,
+    sys->cpu->PC = CODE; cpu_step(sys);
+    check_eq(sys->cpu->XNB, 0x1ABCCu,
              "LXN literal loads the full 18-bit N into XNB with its two low bits ignored -- bits "
              "16-17 survive, which a uint16_t operand would have dropped");
 
     /* Address form: a word whose bits 16-29 are set. */
     mem_write32_phys(sys, LNB + N, 0x3FFFFFFFu);
-    sys->cpu.XNB = 0;
+    sys->cpu->XNB = 0;
     mem_write32_phys(sys, CODE, LXNW(N));
-    sys->cpu.PC = CODE; cpu_step(sys);
-    check_eq(sys->cpu.XNB, 0x3FFFFFFCu,
+    sys->cpu->PC = CODE; cpu_step(sys);
+    check_eq(sys->cpu->XNB, 0x3FFFFFFCu,
              "LXN through an address keeps the operand and ignores bits 30-31 (the low two)");
 
     /* bits 30-31 are ignored, per "Ignore bits 30, 31". */
     mem_write32_phys(sys, LNB + N, 0xFFFFFFFFu);
-    sys->cpu.XNB = 0;
-    sys->cpu.PC = CODE; cpu_step(sys);
-    check_eq(sys->cpu.XNB, 0xFFFFFFFCu,
+    sys->cpu->XNB = 0;
+    sys->cpu->PC = CODE; cpu_step(sys);
+    check_eq(sys->cpu->XNB, 0xFFFFFFFCu,
              "LXN ignores operand bits 30 and 31 and keeps the segment number in the top bits");
 
     /* No shift: the low bits land where they are, so XNB is NOT a byte
      * address.  STXN shifts on the way out (4.5); this must not. */
     mem_write32_phys(sys, LNB + N, 0x00000003u);
-    sys->cpu.XNB = 0;
-    sys->cpu.PC = CODE; cpu_step(sys);
-    check_eq(sys->cpu.XNB, 0x00000000u,
+    sys->cpu->XNB = 0;
+    sys->cpu->PC = CODE; cpu_step(sys);
+    check_eq(sys->cpu->XNB, 0x00000000u,
              "LXN does not shift: the operand's bits 30-31 are dropped, so 3 gives 0");
 
     #undef LXNW
@@ -4415,16 +4415,16 @@ static void test_stsf_stores_sf_as_it_was_at_entry(void)
     #define STSFW(n) ((((uint32_t)(OP_STSF) >> 1) << 25) | (3u << 23) | (2u << 18) \
                       | ((((uint32_t)(n) & 0x3FFFFu))>>2))
     cpu_set_acs(sys, 1);
-    sys->cpu.LNB = LNB;
-    sys->cpu.TOS = 0;                 /* unused by the L form, but keep it sane */
+    sys->cpu->LNB = LNB;
+    sys->cpu->TOS = 0;                 /* unused by the L form, but keep it sane */
 
     /* An SF whose low bits are non-zero, so a one-word error is visible after
      * the <<2 expansion. */
     const uint32_t SF = 0x00003005u;
-    sys->cpu.SF = SF;
-    sys->cpu.TOS = SF;                /* make the .T case point at SF too */
+    sys->cpu->SF = SF;
+    sys->cpu->TOS = SF;                /* make the .T case point at SF too */
     mem_write32_phys(sys, CODE, STSFW(N));
-    sys->cpu.PC = CODE; cpu_step(sys);
+    sys->cpu->PC = CODE; cpu_step(sys);
     {
         uint32_t want = (SSN << 18) | (SF & 0x3FFFFu);
         check_eq(mem_read32_phys(sys, LNB + N), want,
@@ -4438,10 +4438,10 @@ static void test_stsf_stores_sf_as_it_was_at_entry(void)
     /* The same instruction through the top-of-stack row: the operand address is
      * TOS, and SF is advanced by the access.  The stored SF must STILL be the
      * entry value -- this is the case 4.7 singles out by name. */
-    sys->cpu.SF = LNB + N;             /* a store through .T takes the free slot at SF */
+    sys->cpu->SF = LNB + N;             /* a store through .T takes the free slot at SF */
     mem_write32_phys(sys, LNB + N, 0);
     mem_write32_phys(sys, CODE, (((uint32_t)(OP_STSF) >> 1) << 25 | (3u << 23)) | (6u << 18));
-    sys->cpu.PC = CODE; cpu_step(sys);
+    sys->cpu->PC = CODE; cpu_step(sys);
     check_eq(mem_read32_phys(sys, LNB + N), (SSN << 18) | ((LNB + N) & 0x3FFFFu),
              "STSF through the .T operand form still stores SF as it was at "
              "entry");
@@ -4449,7 +4449,7 @@ static void test_stsf_stores_sf_as_it_was_at_entry(void)
      * calls, SF genuinely IS advanced by the access -- and that is what makes
      * the snapshot above observable.  Without the snapshot the stored word would
      * carry SF + 1, one word too high, which is the error 4.7 names. */
-    check_eq(sys->cpu.SF, LNB + N + 4,
+    check_eq(sys->cpu->SF, LNB + N + 4,
              "and the access advanced SF by one word, so the value stored is "
              "demonstrably the entry value rather than the current one");
 
@@ -4474,15 +4474,15 @@ static void test_std_advances_the_frame_by_two_words(void)
     const uint32_t LNB = 0x00002000, N = 0x40;
     const uint32_t CODE = 0x00006000;
     cpu_set_acs(sys, 1);
-    sys->cpu.LNB = LNB;
-    sys->cpu.DR = 0xAAAA5555; sys->cpu.DR_HI = 0xBBBB6666;
+    sys->cpu->LNB = LNB;
+    sys->cpu->DR = 0xAAAA5555; sys->cpu->DR_HI = 0xBBBB6666;
 
     /* STD through the top-of-stack row. */
     const uint32_t SF0 = LNB + N;      /* a store through .T uses the free slot at SF */
-    sys->cpu.SF = SF0;
+    sys->cpu->SF = SF0;
     mem_write32_phys(sys, CODE, (((uint32_t)(OP_STD) >> 1) << 25 | (3u << 23)) | (6u << 18));
-    sys->cpu.PC = CODE; cpu_step(sys);
-    check_eq(sys->cpu.SF, SF0 + 8,
+    sys->cpu->PC = CODE; cpu_step(sys);
+    check_eq(sys->cpu->SF, SF0 + 8,
              "a 64-bit STD through .T advances SF by TWO words -- "
              "ceil(64/32), not the one word a 32-bit store uses");
     check_eq(mem_read32_phys(sys, LNB + N), 0xAAAA5555u,
@@ -4492,19 +4492,19 @@ static void test_std_advances_the_frame_by_two_words(void)
 
     /* ST through the same row still advances by one, so the two are not the
      * same rule applied carelessly. */
-    sys->cpu.SF = SF0;
-    sys->cpu.ACC = 0x12345678; sys->cpu.ACC_HI = 0;
+    sys->cpu->SF = SF0;
+    sys->cpu->ACC = 0x12345678; sys->cpu->ACC_HI = 0;
     mem_write32_phys(sys, CODE, (((uint32_t)(OP_ST) >> 1) << 25 | (3u << 23)) | (6u << 18));
-    sys->cpu.PC = CODE; cpu_step(sys);
-    check_eq(sys->cpu.SF, SF0 + 4,
+    sys->cpu->PC = CODE; cpu_step(sys);
+    check_eq(sys->cpu->SF, SF0 + 4,
              "a 32-bit ST through .T still advances SF by ONE word -- the "
              "figure is the item's own length, not a constant");
 
     /* And neither of them moves SF through an ordinary L-form operand. */
-    sys->cpu.SF = SF0;
+    sys->cpu->SF = SF0;
     mem_write32_phys(sys, CODE, (((uint32_t)(OP_STD) >> 1) << 25 | (3u << 23)) | (2u << 18) | ((N)>>2));
-    sys->cpu.PC = CODE; cpu_step(sys);
-    check_eq(sys->cpu.SF, SF0,
+    sys->cpu->PC = CODE; cpu_step(sys);
+    check_eq(sys->cpu->SF, SF0,
              "a non-.T STD leaves SF alone -- the advance belongs to the "
              "top-of-stack row only");
 }
@@ -4537,46 +4537,46 @@ static void test_handler_operand_carries_all_eighteen_bits(void)
 
     /* An 18-bit literal: bit 17 set, which is exactly what the uint16_t cut. */
     const uint32_t MULT = 0x1FFFFu;              /* 131071 */
-    sys->cpu.B = 2;
-    sys->cpu.ACC_HI = 0;
+    sys->cpu->B = 2;
+    sys->cpu->ACC_HI = 0;
     mem_write32_phys(sys, CODE, MYBW(MULT));
-    sys->cpu.PC = CODE; cpu_step(sys);
-    check_eq(sys->cpu.B, 2u * MULT,
+    sys->cpu->PC = CODE; cpu_step(sys);
+    check_eq(sys->cpu->B, 2u * MULT,
              "MYB multiplies by the FULL 18-bit literal: 2 * 0x1FFFF is 0x3FFFE, "
              "where a 16-bit operand gave 2 * 0xFFFF = 0x1FFFE");
 
     /* A second value, so the check is not a single magic constant. */
-    sys->cpu.B = 3;
+    sys->cpu->B = 3;
     mem_write32_phys(sys, CODE, MYBW(0x10001u));  /* bit 16 AND bit 0 */
-    sys->cpu.PC = CODE; cpu_step(sys);
-    check_eq(sys->cpu.B, 3u * 0x10001u,
+    sys->cpu->PC = CODE; cpu_step(sys);
+    check_eq(sys->cpu->B, 3u * 0x10001u,
              "and 0x10001 (bit 16 plus bit 0) survives too -- 0x30003");
 
     /* Bit 17 is the sign: imp8004 emits `SBB X'3FFB4'` for `SBB -76`. */
-    sys->cpu.B = 0x00107A74u;
+    sys->cpu->B = 0x00107A74u;
     mem_write32_phys(sys, CODE, ((uint32_t)(OP_SBB >> 1) << 25) | (3u << 23) | 0x3FFB4u);
-    sys->cpu.PC = CODE; cpu_step(sys);
-    check_eq(sys->cpu.B, 0x00107AC0u, "SBB with the long literal 0x3FFB4 subtracts -76");
+    sys->cpu->PC = CODE; cpu_step(sys);
+    check_eq(sys->cpu->B, 0x00107AC0u, "SBB with the long literal 0x3FFB4 subtracts -76");
 
     /* The boundary itself: 0xFFFF must still work, and 0x10000 must now work
      * too.  Before the change these two were indistinguishable. */
-    sys->cpu.B = 1;
+    sys->cpu->B = 1;
     mem_write32_phys(sys, CODE, MYBW(0xFFFFu));
-    sys->cpu.PC = CODE; cpu_step(sys);
-    check_eq(sys->cpu.B, 0xFFFFu, "0xFFFF is unchanged");
+    sys->cpu->PC = CODE; cpu_step(sys);
+    check_eq(sys->cpu->B, 0xFFFFu, "0xFFFF is unchanged");
 
-    sys->cpu.B = 1;
+    sys->cpu->B = 1;
     mem_write32_phys(sys, CODE, MYBW(0x10000u));
-    sys->cpu.PC = CODE; cpu_step(sys);
-    check_eq(sys->cpu.B, 0x10000u,
+    sys->cpu->PC = CODE; cpu_step(sys);
+    check_eq(sys->cpu->B, 0x10000u,
              "0x10000 now works -- before the widening this was 0, the same as "
              "the value it would have read");
 
     /* A short (16-bit) function is unaffected: its N is 7 bits by definition. */
-    sys->cpu.B = 4;
+    sys->cpu->B = 4;
     mem_write32_phys(sys, CODE, (0x15u << 25 | (3u << 23)) | 0x7Fu);
-    sys->cpu.PC = CODE; cpu_step(sys);
-    check_eq(sys->cpu.B, 4u * 0x7Fu,
+    sys->cpu->PC = CODE; cpu_step(sys);
+    check_eq(sys->cpu->B, 4u * 0x7Fu,
              "the 16-bit form still takes a 7-bit literal -- the widening did "
              "not change the short-form convention");
 
@@ -4606,17 +4606,17 @@ static void test_every_store_advances_the_top_of_stack_frame(void)
     const uint32_t CODE = 0x00006000;
     #define TOSFORM(code) ((((uint32_t)(code) >> 1) << 25) | (3u << 23) | (6u << 18))
     cpu_set_acs(sys, 1);
-    sys->cpu.LNB = LNB;
-    sys->cpu.B = 0x00000011;
-    sys->cpu.CTB = 0x00000022;
-    sys->cpu.XNB = 0x00000033;
-    sys->cpu.DR  = 0x00000044; sys->cpu.DR_HI = 0x00000055;
-    sys->cpu.ACC = 0x00000066;
+    sys->cpu->LNB = LNB;
+    sys->cpu->B = 0x00000011;
+    sys->cpu->CTB = 0x00000022;
+    sys->cpu->XNB = 0x00000033;
+    sys->cpu->DR  = 0x00000044; sys->cpu->DR_HI = 0x00000055;
+    sys->cpu->ACC = 0x00000066;
     /* ACC_HI must be 0 for the ACS = 1 stores: ST refuses a 32-bit accumulator
      * whose high half is non-zero (it is the manual's overflow condition), and
      * taking that trap pushes a 32-word frame of its own, which would swamp the
      * one-word advance this is measuring. */
-    sys->cpu.ACC_HI = 0;
+    sys->cpu->ACC_HI = 0;
 
     struct { const char *name; uint32_t code; } cases[] = {
         { "ST   (48)", OP_ST   }, { "STD  (58)", OP_STD  },
@@ -4629,11 +4629,11 @@ static void test_every_store_advances_the_top_of_stack_frame(void)
         /* STUH needs ACS = 2: with ACS = 1 it refuses (a 32-bit accumulator has
          * no upper half) and stores nothing, so it must NOT advance a frame. */
         cpu_set_acs(sys, cases[i].code == OP_STUH ? 2 : 1);
-        sys->cpu.ACC_HI = (cases[i].code == OP_STUH) ? 0x00000077 : 0;
+        sys->cpu->ACC_HI = (cases[i].code == OP_STUH) ? 0x00000077 : 0;
         const uint32_t SF0 = LNB + N;      /* a store through .T uses the free slot at SF */
-        sys->cpu.SF = SF0;
+        sys->cpu->SF = SF0;
         mem_write32_phys(sys, CODE, TOSFORM(cases[i].code));
-        sys->cpu.PC = CODE;
+        sys->cpu->PC = CODE;
         cpu_step(sys);
         /* STD stores 64 bits and advances two words; every other store here is
          * a single 32-bit word. */
@@ -4642,23 +4642,23 @@ static void test_every_store_advances_the_top_of_stack_frame(void)
         snprintf(msg, sizeof msg,
                  "%s through the .T operand form advances SF to 0x%08X "
                  "(ceil(item length / 32))", cases[i].name, want);
-        check_eq(sys->cpu.SF, want, msg);
+        check_eq(sys->cpu->SF, want, msg);
     }
 
     /* And a refused store must not push a frame: STUH at ACS = 1 takes the
      * program-error path and writes nothing. */
     cpu_set_acs(sys, 1);
-    sys->cpu.ACC_HI = 0;               /* ACS = 1: STUH refuses, which is the point */
-    sys->cpu.SF = 0x00003000;
+    sys->cpu->ACC_HI = 0;               /* ACS = 1: STUH refuses, which is the point */
+    sys->cpu->SF = 0x00003000;
     mem_write32_phys(sys, CODE, TOSFORM(OP_STUH));
-    sys->cpu.PC = CODE;
+    sys->cpu->PC = CODE;
     cpu_step(sys);
     /* SF does move here, but NOT by the store's one word: the refusal is a
      * program-error TRAP, and a trap builds its own frame (TRAP_FRAME_SIZE).
      * Asserting "SF unchanged" would be wrong -- it would be asserting that the
      * trap did not happen.  What must not happen is a ONE-word store advance on
      * top of it, so that is what is checked. */
-    check_eq(sys->cpu.SF, 0x00003000u + TRAP_FRAME_SIZE,
+    check_eq(sys->cpu->SF, 0x00003000u + TRAP_FRAME_SIZE,
              "a STUH that refuses does not push the store's one-word frame -- "
              "what moves SF is the program-error trap's own frame");
 
@@ -4695,7 +4695,7 @@ static void test_arithmetic_family_executes(void)
                              | ((uint32_t)(n) & 0x3FFFFu))
     #define STEP(code, n) do {                                        \
         mem_write32_phys(sys, CODE, ARITHW(code, n));                  \
-        sys->cpu.PC = CODE; cpu_step(sys);                             \
+        sys->cpu->PC = CODE; cpu_step(sys);                             \
     } while (0)
     /* No second stepping macro is needed for a negative operand.  arith_operand
      * reads literals through insn_n_signed, which sign-extends on bit 17 of N
@@ -4705,18 +4705,18 @@ static void test_arithmetic_family_executes(void)
     cpu_set_acs(sys, 1);
 
     /* --- ACC arithmetic --- */
-    sys->cpu.ACC = 100; sys->cpu.ACC_HI = 0;
+    sys->cpu->ACC = 100; sys->cpu->ACC_HI = 0;
     STEP(OP_IAD, 23);
-    check_eq(sys->cpu.ACC, 123, "IAD: ACC' = ACC + OP");
+    check_eq(sys->cpu->ACC, 123, "IAD: ACC' = ACC + OP");
 
-    sys->cpu.ACC = 100; sys->cpu.ACC_HI = 0;
+    sys->cpu->ACC = 100; sys->cpu->ACC_HI = 0;
     STEP(OP_ISB, 23);
-    check_eq(sys->cpu.ACC, 77, "ISB: ACC' = ACC - OP");
+    check_eq(sys->cpu->ACC, 77, "ISB: ACC' = ACC - OP");
 
-    sys->cpu.ACC = 7; sys->cpu.ACC_HI = 0; sys->cpu.cc = 0x33;
+    sys->cpu->ACC = 7; sys->cpu->ACC_HI = 0; sys->cpu->cc = 0x33;
     STEP(OP_IMY, 6);
-    check_eq(sys->cpu.ACC, 42, "IMY: ACC' = ACC . OP");
-    check_eq(sys->cpu.cc, 0x33,
+    check_eq(sys->cpu->ACC, 42, "IMY: ACC' = ACC . OP");
+    check_eq(sys->cpu->cc, 0x33,
              "IMY leaves the condition code unaltered -- 9.16 (ocp.pdf pp122-123, "
              "sheets 9.21-9.22) says CC: Unaltered.  It is IMYD (9.17), the sheet "
              "immediately after, that sets CC, and the two are easy to conflate");
@@ -4725,34 +4725,34 @@ static void test_arithmetic_family_executes(void)
      * result exceeds capacity.  In this case OV is set ... Otherwise OV is
      * cleared."  Both halves are checked, because an implementation that only
      * ever set the flag would pass the first and fail the second. */
-    sys->cpu.ACC = 0x40000000u; sys->cpu.ACC_HI = 0; sys->cpu.PSR &= ~(uint32_t)PSR_OV;
+    sys->cpu->ACC = 0x40000000u; sys->cpu->ACC_HI = 0; sys->cpu->PSR &= ~(uint32_t)PSR_OV;
     STEP(OP_IMY, 4);
-    check_eq(sys->cpu.ACC, 0u,
+    check_eq(sys->cpu->ACC, 0u,
              "IMY overflows to the low 32 bits: 2^30 * 4 is 2^32");
-    check(sys->cpu.PSR & PSR_OV,
+    check(sys->cpu->PSR & PSR_OV,
            "and sets OV, because 9.16 makes an over-capacity product the "
            "instruction's report");
 
-    sys->cpu.ACC = 3; sys->cpu.PSR |= PSR_OV;
+    sys->cpu->ACC = 3; sys->cpu->PSR |= PSR_OV;
     STEP(OP_IMY, 4);
-    check_eq(sys->cpu.PSR & PSR_OV, 0u,
+    check_eq(sys->cpu->PSR & PSR_OV, 0u,
              "and CLEARS OV when the product fits -- otherwise a stale overflow "
              "would survive every multiply");
 
     /* Two negatives whose product overflows: signed operands, so -2^30 * 4 is
      * -2^32, which also exceeds capacity. */
-    sys->cpu.ACC = (uint32_t)-1073741824; sys->cpu.PSR &= ~(uint32_t)PSR_OV;
+    sys->cpu->ACC = (uint32_t)-1073741824; sys->cpu->PSR &= ~(uint32_t)PSR_OV;
     STEP(OP_IMY, 4);
-    check(sys->cpu.PSR & PSR_OV,
+    check(sys->cpu->PSR & PSR_OV,
            "IMY treats both operands as signed: (-2^30) * 4 exceeds 32-bit "
            "capacity, so OV is set");
 
     /* Division: 100 / 7 is 14 remainder 2, and IMDV is the one that publishes
      * the remainder into TOS as well as the quotient into ACC. */
-    sys->cpu.ACC = 100; sys->cpu.ACC_HI = 0; sys->cpu.TOS = 0; sys->cpu.cc = 0x33;
+    sys->cpu->ACC = 100; sys->cpu->ACC_HI = 0; sys->cpu->TOS = 0; sys->cpu->cc = 0x33;
     STEP(OP_IDV, 7);
-    check_eq(sys->cpu.ACC, 14, "IDV: ACC' = ACC / OP");
-    check_eq(sys->cpu.cc, 0x33,
+    check_eq(sys->cpu->ACC, 14, "IDV: ACC' = ACC / OP");
+    check_eq(sys->cpu->cc, 0x33,
              "IDV leaves the condition code unaltered -- 9.18 (ocp.pdf p124, "
              "sheet 9.23) ends 'CC : Unaltered' and Fig 49 lists no 'set CC' for "
              "DIVIDE.  9.20's CC *is* set, so the remainder handler is not a "
@@ -4762,11 +4762,11 @@ static void test_arithmetic_family_executes(void)
      * Fig 49 gives it "ACC' = Op/ACC", so the OPERAND is the dividend -- with
      * ACC = 7 and an operand of 100 that is 14, where IDV above got 14 from the
      * other arrangement. */
-    sys->cpu.ACC = 7; sys->cpu.ACC_HI = 0; sys->cpu.cc = 0x33;
+    sys->cpu->ACC = 7; sys->cpu->ACC_HI = 0; sys->cpu->cc = 0x33;
     STEP(OP_IRDV, 100);
-    check_eq(sys->cpu.ACC, 14,
+    check_eq(sys->cpu->ACC, 14,
              "IRDV: ACC' = OP / ACC -- operand 100 over ACC 7");
-    check_eq(sys->cpu.cc, 0x33,
+    check_eq(sys->cpu->cc, 0x33,
              "IRDV leaves the condition code unaltered -- 9.19 (ocp.pdf p125, "
              "sheet 9.24) ends 'CC : Unaltered'");
 
@@ -4783,31 +4783,31 @@ static void test_arithmetic_family_executes(void)
      * That is worth stating because the obvious "fix" for the CC was to
      * sign-extend, which would have broken a correct handler. */
     cpu_set_acs(sys, 1);
-    sys->cpu.ACC = 6; sys->cpu.ACC_HI = 0; sys->cpu.cc = 0x33;
+    sys->cpu->ACC = 6; sys->cpu->ACC_HI = 0; sys->cpu->cc = 0x33;
     STEP(OP_IMYD, 7);
-    check_eq(sys->cpu.ACC_HI, 42u, "IMYD: 6 * 7 leaves 42 in the low word");
-    check_eq(sys->cpu.ACC, 0u, "and a zero high word for a product that fits");
+    check_eq(sys->cpu->ACC_HI, 42u, "IMYD: 6 * 7 leaves 42 in the low word");
+    check_eq(sys->cpu->ACC, 0u, "and a zero high word for a product that fits");
     check_eq(cpu_get_acs(sys), 2,
              "and IMYD leaves ACS = 64 on completion -- 9.17 requires 32 in and "
              "64 out");
-    check_eq(sys->cpu.cc, 0u, "IMYD sets CC = 0 for two positive operands");
+    check_eq(sys->cpu->cc, 0u, "IMYD sets CC = 0 for two positive operands");
 
     cpu_set_acs(sys, 1);   /* the previous IMYD left ACS doubled to 64; each call here is meant at 32 */
-    sys->cpu.ACC = (uint32_t)-6; sys->cpu.ACC_HI = 0; sys->cpu.cc = 0x33;
+    sys->cpu->ACC = (uint32_t)-6; sys->cpu->ACC_HI = 0; sys->cpu->cc = 0x33;
     STEP(OP_IMYD, 7);
-    check_eq(sys->cpu.cc, 2u,
+    check_eq(sys->cpu->cc, 2u,
              "IMYD sets CC = 2 for a negative ACC and a positive operand -- the "
              "table is over the operands' signs, not the product's");
 
     cpu_set_acs(sys, 1);
-    sys->cpu.ACC = 6; sys->cpu.ACC_HI = 0; sys->cpu.cc = 0x33;
+    sys->cpu->ACC = 6; sys->cpu->ACC_HI = 0; sys->cpu->cc = 0x33;
     STEP(OP_IMYD, 0x3FFF9u);                      /* signed 18-bit -7 */
-    check_eq(sys->cpu.cc, 1u, "IMYD sets CC = 1 for a positive ACC and a negative operand");
+    check_eq(sys->cpu->cc, 1u, "IMYD sets CC = 1 for a positive ACC and a negative operand");
 
     cpu_set_acs(sys, 1);
-    sys->cpu.ACC = (uint32_t)-6; sys->cpu.ACC_HI = 0; sys->cpu.cc = 0x33;
+    sys->cpu->ACC = (uint32_t)-6; sys->cpu->ACC_HI = 0; sys->cpu->cc = 0x33;
     STEP(OP_IMYD, 0x3FFF9u);                      /* signed 18-bit -7 */
-    check_eq(sys->cpu.cc, 3u,
+    check_eq(sys->cpu->cc, 3u,
              "IMYD sets CC = 3 for two negative operands -- the code a "
              "single-value encoding cannot produce, since it has only 0, 1, 2. "
              "The product of two negatives is positive, so reading CC off the "
@@ -4833,37 +4833,37 @@ static void test_arithmetic_family_executes(void)
      * five checks were rewritten to match, and the assertion below can finally
      * be written.  100 / 7 is 14 remainder 2. */
     cpu_set_acs(sys, 1);   /* IMYD above left ACS doubled to 64; IMDV here is meant at 32 */
-    sys->cpu.ACC = 100; sys->cpu.ACC_HI = 0; sys->cpu.TOS = 0;
-    sys->cpu.SF = 0x00003000;
+    sys->cpu->ACC = 100; sys->cpu->ACC_HI = 0; sys->cpu->TOS = 0;
+    sys->cpu->SF = 0x00003000;
     STEP(OP_IMDV, 7);
-    check_eq(sys->cpu.ACC, 14, "IMDV: ACC' = ACC / OP -- the quotient, per Fig 49");
-    check_eq(mem_read32_phys(sys, sys->cpu.SF - 4u * cpu_get_acs(sys)), 2u,
+    check_eq(sys->cpu->ACC, 14, "IMDV: ACC' = ACC / OP -- the quotient, per Fig 49");
+    check_eq(mem_read32_phys(sys, sys->cpu->SF - 4u * cpu_get_acs(sys)), 2u,
              "IMDV: TOS' = remainder -- the second effect in Fig 49, which this "
              "file's IDV check above never exercised because only IMDV has it");
-    check_eq(sys->cpu.cc, 0u,
+    check_eq(sys->cpu->cc, 0u,
              "IMDV sets CC, and 2 > 0 with divisor 7 > 0 is code 0");
 
     /* --- B arithmetic --- */
-    sys->cpu.B = 100;
+    sys->cpu->B = 100;
     STEP(OP_ADB, 23);
-    check_eq(sys->cpu.B, 123, "ADB: B' = B + OP");
+    check_eq(sys->cpu->B, 123, "ADB: B' = B + OP");
 
-    sys->cpu.B = 100;
+    sys->cpu->B = 100;
     STEP(OP_SBB, 23);
-    check_eq(sys->cpu.B, 77, "SBB: B' = B - OP");
+    check_eq(sys->cpu->B, 77, "SBB: B' = B - OP");
 
-    sys->cpu.B = 6; sys->cpu.ACC_HI = 0;
+    sys->cpu->B = 6; sys->cpu->ACC_HI = 0;
     STEP(OP_MYB, 7);
-    check_eq(sys->cpu.B, 42, "MYB: B' = B . OP");
+    check_eq(sys->cpu->B, 42, "MYB: B' = B . OP");
 
     /* Overflow is flagged, and the value is still produced -- that is the
      * documented behaviour for an arithmetic overflow, not a trap. */
     cpu_set_acs(sys, 1);
-    sys->cpu.ACC = 0x7FFFFFFFu; sys->cpu.ACC_HI = 0;
+    sys->cpu->ACC = 0x7FFFFFFFu; sys->cpu->ACC_HI = 0;
     STEP(OP_IAD, 1);
-    check_eq(sys->cpu.ACC, 0x80000000u,
+    check_eq(sys->cpu->ACC, 0x80000000u,
              "IAD: an overflowing add still produces the wrapped result");
-    check(sys->cpu.PSR != 0, "and the overflow is reported in the PSR");
+    check(sys->cpu->PSR != 0, "and the overflow is reported in the PSR");
 
     #undef STEP
     #undef ARITHW
@@ -4889,7 +4889,7 @@ static void test_sld_loads_stacks_and_sets_cc(void)
     #define SLDW(kd, n) ((((uint32_t)(OP_SLD) >> 1) << 25) | (3u << 23) \
                           | ((uint32_t)(kd) << 18) | nscale((uint32_t)(kd),((uint32_t)(n) & 0x3FFFFu)))
     cpu_set_acs(sys, 1);
-    sys->cpu.LNB = LNB;
+    sys->cpu->LNB = LNB;
 
     /* A type-2 descriptor (a descriptor descriptor), so CC has a non-trivial
      * value and the test cannot pass with a CC that is merely left alone. */
@@ -4898,42 +4898,42 @@ static void test_sld_loads_stacks_and_sets_cc(void)
     mem_write32_phys(sys, LNB + N,     DESC_LO);
     mem_write32_phys(sys, LNB + N + 4, DESC_HI);
 
-    sys->cpu.DR = 0xAAAAAAAA; sys->cpu.DR_HI = 0xBBBBBBBB;
-    sys->cpu.TOS = 0xCCCCCCCC;
-    sys->cpu.SF = 0x00003000;
-    sys->cpu.cc = 0xFF;
+    sys->cpu->DR = 0xAAAAAAAA; sys->cpu->DR_HI = 0xBBBBBBBB;
+    sys->cpu->TOS = 0xCCCCCCCC;
+    sys->cpu->SF = 0x00003000;
+    sys->cpu->cc = 0xFF;
     mem_write32_phys(sys, CODE, SLDW(2, N));
-    sys->cpu.PC = CODE; cpu_step(sys);
+    sys->cpu->PC = CODE; cpu_step(sys);
 
-    check_eq(sys->cpu.DR, DESC_LO,
+    check_eq(sys->cpu->DR, DESC_LO,
              "SLD LOADS the operand into DR -- the old code took the raw N, so "
              "a memory form never read memory");
-    check_eq(sys->cpu.DR_HI, DESC_HI,
+    check_eq(sys->cpu->DR_HI, DESC_HI,
              "and loads 64 bits: DR_HI takes the second word");
-    check_eq(mem_read32_phys(sys, sys->cpu.SF - 8u), 0xAAAAAAAA,
+    check_eq(mem_read32_phys(sys, sys->cpu->SF - 8u), 0xAAAAAAAA,
              "TOS receives the ORIGINAL DR, taken by the intermediate register "
              "before the load");
-    check_eq(sys->cpu.SF, 0x3008,
+    check_eq(sys->cpu->SF, 0x3008,
              "SF is incremented by TWO words -- a 64-bit item stacks two, and "
              "the old code did not move SF at all");
-    check_eq(sys->cpu.cc, 2,
+    check_eq(sys->cpu->cc, 2,
              "CC is set to the descriptor's type (bits 0-1 of DR), which is the "
              "same table sheets 8.1 and 8.2 give");
 
     /* TOS must be the OLD DR, not the new one: seeding DR and TOS to the same
      * value would make the ordering unobservable. */
-    check(sys->cpu.TOS != sys->cpu.DR,
+    check(sys->cpu->TOS != sys->cpu->DR,
           "and the two really differ here, so the ordering above is tested");
 
     /* The literal form: N is the value, the high word zero. */
-    sys->cpu.DR = 0; sys->cpu.DR_HI = 0; sys->cpu.TOS = 0;
-    sys->cpu.SF = 0x00004000;
+    sys->cpu->DR = 0; sys->cpu->DR_HI = 0; sys->cpu->TOS = 0;
+    sys->cpu->SF = 0x00004000;
     mem_write32_phys(sys, CODE, SLDW(0, 0x1ABCD));
-    sys->cpu.PC = CODE; cpu_step(sys);
-    check_eq(sys->cpu.DR, 0x1ABCDu,
+    sys->cpu->PC = CODE; cpu_step(sys);
+    check_eq(sys->cpu->DR, 0x1ABCDu,
              "SLD literal: DR takes the 18-bit N, not a truncated 16");
-    check_eq(sys->cpu.DR_HI, 0u, "and the high word is zero for a literal");
-    check_eq(sys->cpu.SF, 0x4008, "and the frame still advances by two");
+    check_eq(sys->cpu->DR_HI, 0u, "and the high word is zero for a literal");
+    check_eq(sys->cpu->SF, 0x4008, "and the frame still advances by two");
 
     #undef SLDW
 }
@@ -4992,8 +4992,8 @@ static void test_conditional_jumps_branch_exactly_when_specified(void)
 
     for (unsigned i = 0; i < sizeof cc_cases / sizeof cc_cases[0]; i++) {
         for (uint8_t cc = 0; cc < 4; cc++) {
-            sys->cpu.cc = cc;
-            sys->cpu.PC = CODE;
+            sys->cpu->cc = cc;
+            sys->cpu->PC = CODE;
             mem_write32_phys(sys, CODE, JCCW(OP_JCC, cc_cases[i].mask, N2));
             cpu_step(sys);
             uint32_t want = cc_cases[i].takes[cc] ? CODE + TAKEN : CODE + FELL;
@@ -5002,17 +5002,17 @@ static void test_conditional_jumps_branch_exactly_when_specified(void)
                      "JCC %s: CC=%u %s (PC -> 0x%08X)",
                      cc_cases[i].name, (unsigned)cc,
                      cc_cases[i].takes[cc] ? "branches" : "falls through", want);
-            check_eq(sys->cpu.PC, want, msg);
+            check_eq(sys->cpu->PC, want, msg);
         }
     }
 
     /* JNE must not fire on CC = 3.  That is the one asymmetry in the table and
      * it is the easiest to get wrong by treating CC as just another value. */
-    sys->cpu.cc = 3;
-    sys->cpu.PC = CODE;
+    sys->cpu->cc = 3;
+    sys->cpu->PC = CODE;
     mem_write32_phys(sys, CODE, JCCW(OP_JCC, 0x6, N2));   /* JNE */
     cpu_step(sys);
-    check_eq(sys->cpu.PC, CODE + FELL,
+    check_eq(sys->cpu->PC, CODE + FELL,
              "JNE does NOT branch on CC = 3: 3 is the unordered/address-error "
              "result, not a 'not equal' one");
 
@@ -5025,32 +5025,32 @@ static void test_conditional_jumps_branch_exactly_when_specified(void)
         { 0x5, 0x00000000u, 0, 1 },
     };
     for (unsigned i = 0; i < sizeof arith / sizeof arith[0]; i++) {
-        sys->cpu.ACC = arith[i].acc;
-        sys->cpu.PC = CODE;
+        sys->cpu->ACC = arith[i].acc;
+        sys->cpu->PC = CODE;
         mem_write32_phys(sys, CODE, JCCW(OP_JAT, arith[i].mask, N2));
         cpu_step(sys);
         char msg[96];
         snprintf(msg, sizeof msg,
                  "JAT mask %X with ACC = 0x%08X %s", arith[i].mask, arith[i].acc,
                  arith[i].jat ? "branches" : "falls through");
-        check_eq(sys->cpu.PC, arith[i].jat ? CODE + TAKEN : CODE + FELL, msg);
+        check_eq(sys->cpu->PC, arith[i].jat ? CODE + TAKEN : CODE + FELL, msg);
 
-        sys->cpu.ACC = arith[i].acc;
-        sys->cpu.PC = CODE;
+        sys->cpu->ACC = arith[i].acc;
+        sys->cpu->PC = CODE;
         mem_write32_phys(sys, CODE, JCCW(OP_JAF, arith[i].mask, N2));
         cpu_step(sys);
         snprintf(msg, sizeof msg,
                  "JAF mask %X with ACC = 0x%08X %s -- JAF is JAT's complement",
                  arith[i].mask, arith[i].acc, arith[i].jaf ? "branches" : "falls through");
-        check_eq(sys->cpu.PC, arith[i].jaf ? CODE + TAKEN : CODE + FELL, msg);
+        check_eq(sys->cpu->PC, arith[i].jaf ? CODE + TAKEN : CODE + FELL, msg);
     }
 
     /* The unconditional J, same relative form, for contrast: it must always
      * move. */
-    sys->cpu.PC = CODE;
+    sys->cpu->PC = CODE;
     mem_write32_phys(sys, CODE, JW(N2));
     cpu_step(sys);
-    check_eq(sys->cpu.PC, CODE + TAKEN, "J always branches, whatever CC holds");
+    check_eq(sys->cpu->PC, CODE + TAKEN, "J always branches, whatever CC holds");
 
     #undef JCCW
 }
@@ -5089,21 +5089,21 @@ static void test_inventory_batch1_stack_and_address(void)
      * The displacement is 4 half-words so a taken branch (PC+8) differs from a
      * fall-through (PC+4) -- the same rule the jump sweep needed. */
     cpu_set_acs(sys, 1);
-    sys->cpu.B = 2;                       /* B' = 1, so it branches */
-    sys->cpu.PC = CODE;
+    sys->cpu->B = 2;                       /* B' = 1, so it branches */
+    sys->cpu->PC = CODE;
     mem_write32_phys(sys, CODE, LIT(OP_DEBJ, 4));
     cpu_step(sys);
-    check_eq(sys->cpu.B, 1, "DEBJ: B' = B - 1");
-    check_eq(sys->cpu.PC, CODE + 8,
+    check_eq(sys->cpu->B, 1, "DEBJ: B' = B - 1");
+    check_eq(sys->cpu->PC, CODE + 8,
              "DEBJ branches when B' != 0 -- this is the case that used to set "
              "pc_written without writing PC, and spin forever");
 
-    sys->cpu.B = 1;                       /* B' = 0, so it falls through */
-    sys->cpu.PC = CODE;
+    sys->cpu->B = 1;                       /* B' = 0, so it falls through */
+    sys->cpu->PC = CODE;
     mem_write32_phys(sys, CODE, LIT(OP_DEBJ, 4));
     cpu_step(sys);
-    check_eq(sys->cpu.B, 0, "DEBJ: B' reaches 0");
-    check_eq(sys->cpu.PC, CODE + 4,
+    check_eq(sys->cpu->B, 0, "DEBJ: B' reaches 0");
+    check_eq(sys->cpu->PC, CODE + 4,
              "DEBJ falls through when B' == 0, and advances by the instruction "
              "length rather than re-executing");
 
@@ -5113,12 +5113,12 @@ static void test_inventory_batch1_stack_and_address(void)
      * distinguished a correct LNB from a truncated one.  A witness only works if
      * the two candidate answers differ, which means the operand has to be wide
      * enough for the truncation to bite. */
-    sys->cpu.SF = 0x00100000;
-    sys->cpu.LNB = 0xAAAAAAAA;
-    sys->cpu.PC = CODE;
+    sys->cpu->SF = 0x00100000;
+    sys->cpu->LNB = 0xAAAAAAAA;
+    sys->cpu->PC = CODE;
     mem_write32_phys(sys, CODE, LIT(OP_RALN, 0x12345));
     cpu_step(sys);
-    check_eq(sys->cpu.LNB, 0x00100000 - 0x12345u * 4u,
+    check_eq(sys->cpu->LNB, 0x00100000 - 0x12345u * 4u,
              "RALN: LNB' = SF - OP with the FULL 18-bit N.  A 16-bit operand "
              "would give 0x2DCBB -- the test is only meaningful because "
              "0x12345 does not fit in 16 bits");
@@ -5126,25 +5126,25 @@ static void test_inventory_batch1_stack_and_address(void)
     /* ---- LSD: ACS = 64, ACC' = OP ---- */
     mem_write32_phys(sys, LNB + N,     0x0BADF00D);
     mem_write32_phys(sys, LNB + N + 4, 0xFEEDFACE);
-    sys->cpu.LNB = LNB;
+    sys->cpu->LNB = LNB;
     cpu_set_acs(sys, 1);
-    sys->cpu.ACC = 0; sys->cpu.ACC_HI = 0x99999999;
-    sys->cpu.PC = CODE;
+    sys->cpu->ACC = 0; sys->cpu->ACC_HI = 0x99999999;
+    sys->cpu->PC = CODE;
     mem_write32_phys(sys, CODE, ADR(OP_LSD, N));
     cpu_step(sys);
     check_eq(cpu_get_acs(sys), 2, "LSD sets ACS to 64 bits");
-    check_eq(sys->cpu.ACC, 0x0BADF00D, "LSD loads the addressed word into ACC");
-    check_eq(sys->cpu.ACC_HI, 0xFEEDFACE,
+    check_eq(sys->cpu->ACC, 0x0BADF00D, "LSD loads the addressed word into ACC");
+    check_eq(sys->cpu->ACC_HI, 0xFEEDFACE,
              "and the second word into ACC_HI -- a 64-bit load needs both");
 
     /* The literal form zero-extends, since N is 18 bits. */
     cpu_set_acs(sys, 1);
-    sys->cpu.ACC = 0; sys->cpu.ACC_HI = 0x99999999;
-    sys->cpu.PC = CODE;
+    sys->cpu->ACC = 0; sys->cpu->ACC_HI = 0x99999999;
+    sys->cpu->PC = CODE;
     mem_write32_phys(sys, CODE, LIT(OP_LSD, 0x1ABCD));
     cpu_step(sys);
-    check_eq(sys->cpu.ACC_HI, 0x1ABCD, "LSD literal loads the 18-bit N into ACC_HI, the less significant word");
-    check_eq(sys->cpu.ACC, 0, "and leaves no upper half for a literal");
+    check_eq(sys->cpu->ACC_HI, 0x1ABCD, "LSD literal loads the 18-bit N into ACC_HI, the less significant word");
+    check_eq(sys->cpu->ACC, 0, "and leaves no upper half for a literal");
 
     /* ---- INCA: Order Code 8.9.  "The operand is added to BITS 32-63 of DR.
      * Bits 0-31 of DR are unaltered."
@@ -5156,19 +5156,19 @@ static void test_inventory_batch1_stack_and_address(void)
      *
      * The witnesses are seeded so the two words differ: a handler that added to
      * DR would leave DR_HI alone and be caught. */
-    sys->cpu.DR = 0x00001234u;
-    sys->cpu.DR_HI = 0x0000ABCDu;
-    sys->cpu.cc = 0x33;
-    sys->cpu.PC = CODE;
+    sys->cpu->DR = 0x00001234u;
+    sys->cpu->DR_HI = 0x0000ABCDu;
+    sys->cpu->cc = 0x33;
+    sys->cpu->PC = CODE;
     mem_write32_phys(sys, CODE, LIT(OP_INCA, 0x12345));
     cpu_step(sys);
-    check_eq(sys->cpu.DR_HI, 0x0000ABCDu + 0x12345u,
+    check_eq(sys->cpu->DR_HI, 0x0000ABCDu + 0x12345u,
              "INCA adds the literal to bits 32-63 of DR_HI, the address word.  "
              "0x12345 exceeds 16 bits, so a uint16_t operand would add 0x2345");
-    check_eq(sys->cpu.DR, 0x00001234u,
+    check_eq(sys->cpu->DR, 0x00001234u,
              "and leaves bits 0-31 of DR unaltered -- it was corrupting the "
              "descriptor's classification half and not touching the address");
-    check_eq(sys->cpu.cc, 0x33, "CC is unaltered, per 8.9");
+    check_eq(sys->cpu->cc, 0x33, "CC is unaltered, per 8.9");
 
     #undef LIT
     #undef ADR
@@ -5206,73 +5206,73 @@ static void test_condition_code_is_written_and_does_not_corrupt_other_bits(void)
         { 0x00000001u, 2, "a positive result gives CC = 2 (greater)"     },
     };
     for (unsigned i = 0; i < sizeof cases / sizeof cases[0]; i++) {
-        sys->cpu.ACC = cases[i].acc;
-        sys->cpu.ACC_HI = 0;
-        sys->cpu.cc = 0xFF;
-        sys->cpu.PSR = 0x00000000u;      /* every flag clear to begin with */
-        sys->cpu.PC = CODE;
+        sys->cpu->ACC = cases[i].acc;
+        sys->cpu->ACC_HI = 0;
+        sys->cpu->cc = 0xFF;
+        sys->cpu->PSR = 0x00000000u;      /* every flag clear to begin with */
+        sys->cpu->PC = CODE;
         mem_write32_phys(sys, CODE, ARITHW2(OP_IAD, 0));   /* + 0 changes nothing */
         cpu_step(sys);
         char msg[192];
         snprintf(msg, sizeof msg, "IAD + 0: %s", cases[i].what);
-        check_eq(sys->cpu.cc, cases[i].cc, msg);
+        check_eq(sys->cpu->cc, cases[i].cc, msg);
 
         /* The PSR's own CC field must agree, or the two stores have drifted. */
         snprintf(msg, sizeof msg,
                  "IAD + 0: the PSR's CC field at bits 28-29 agrees with cc (%s)",
                  cases[i].what);
-        check_eq((sys->cpu.PSR >> PSR_CC_SHIFT) & PSR_CC_MASK, cases[i].cc, msg);
+        check_eq((sys->cpu->PSR >> PSR_CC_SHIFT) & PSR_CC_MASK, cases[i].cc, msg);
 
         /* And the two bits the old code was abusing must be untouched. */
         snprintf(msg, sizeof msg,
                  "IAD + 0: bits 12 (escape-exit) and 14 (overflow) are NOT set "
                  "as a side effect -- a negative result is not an overflow "
                  "and a zero result is not an escape (%s)", cases[i].what);
-        check_eq(sys->cpu.PSR & (PSR_D | PSR_OV), 0u, msg);
+        check_eq(sys->cpu->PSR & (PSR_D | PSR_OV), 0u, msg);
     }
 
     /* B arithmetic is the OPPOSITE of ACC's: 8.1.4.4 has B overflow set OV and
      * leaves CC UNALTERED ("CC : Unaltered"), because a B result is not a
      * comparison.  These three called update_psr_flags, which did exactly the two
      * flags swapped -- so this check used to assert the defect. */
-    sys->cpu.B = 0x00000005;
-    sys->cpu.cc = 0x5A;
-    sys->cpu.PSR = 0;
-    sys->cpu.PC = CODE;
+    sys->cpu->B = 0x00000005;
+    sys->cpu->cc = 0x5A;
+    sys->cpu->PSR = 0;
+    sys->cpu->PC = CODE;
     mem_write32_phys(sys, CODE, ARITHW2(OP_ADB, 0));
     cpu_step(sys);
-    check_eq(sys->cpu.cc, 0x5Au,
+    check_eq(sys->cpu->cc, 0x5Au,
              "ADB leaves CC UNALTERED -- 8.1.4.4, unlike IAD right beside it");
-    check_eq(sys->cpu.PSR & (PSR_D | PSR_OV), 0u,
+    check_eq(sys->cpu->PSR & (PSR_D | PSR_OV), 0u,
              "and a non-overflowing ADB clears OV (and leaves bit 12 alone)");
 
     /* The overflow the instruction exists to flag, at all three operations. */
-    sys->cpu.B = 0x7FFFFFFFu; sys->cpu.cc = 0x5A; sys->cpu.PSR = 0;
-    sys->cpu.PC = CODE;
+    sys->cpu->B = 0x7FFFFFFFu; sys->cpu->cc = 0x5A; sys->cpu->PSR = 0;
+    sys->cpu->PC = CODE;
     mem_write32_phys(sys, CODE, ARITHW2(OP_ADB, 1));
     cpu_step(sys);
-    check_eq(sys->cpu.B, 0x80000000u,
+    check_eq(sys->cpu->B, 0x80000000u,
              "ADB: 2^31-1 + 1 wraps to -2^31 and the value is still produced");
-    check((sys->cpu.PSR & PSR_OV) != 0u,
+    check((sys->cpu->PSR & PSR_OV) != 0u,
           "ADB overflow sets OV (8.1.4.4 / 7.4.2.7 'B overflow')");
-    check_eq(sys->cpu.cc, 0x5Au, "and CC stays unaltered on the overflow path too");
+    check_eq(sys->cpu->cc, 0x5Au, "and CC stays unaltered on the overflow path too");
 
-    sys->cpu.B = 0x40000000u; sys->cpu.PSR = 0;      /* 2^30 */
-    sys->cpu.PC = CODE;
+    sys->cpu->B = 0x40000000u; sys->cpu->PSR = 0;      /* 2^30 */
+    sys->cpu->PC = CODE;
     mem_write32_phys(sys, CODE, ARITHW2(OP_MYB, 0x1FFFF));  /* x 131071 */
     cpu_step(sys);
-    check((sys->cpu.PSR & PSR_OV) != 0u, "MYB overflow sets OV");
-    sys->cpu.B = 0x00000002u; sys->cpu.PSR = 0;
-    sys->cpu.PC = CODE;
+    check((sys->cpu->PSR & PSR_OV) != 0u, "MYB overflow sets OV");
+    sys->cpu->B = 0x00000002u; sys->cpu->PSR = 0;
+    sys->cpu->PC = CODE;
     mem_write32_phys(sys, CODE, ARITHW2(OP_MYB, 3));
     cpu_step(sys);
-    check_eq(sys->cpu.PSR & PSR_OV, 0u, "and a product that fits clears it");
+    check_eq(sys->cpu->PSR & PSR_OV, 0u, "and a product that fits clears it");
 
-    sys->cpu.B = 0x80000000u; sys->cpu.PSR = 0;      /* -2^31 */
-    sys->cpu.PC = CODE;
+    sys->cpu->B = 0x80000000u; sys->cpu->PSR = 0;      /* -2^31 */
+    sys->cpu->PC = CODE;
     mem_write32_phys(sys, CODE, ARITHW2(OP_SBB, 1));
     cpu_step(sys);
-    check((sys->cpu.PSR & PSR_OV) != 0u,
+    check((sys->cpu->PSR & PSR_OV) != 0u,
           "SBB below -2^31 sets OV ('less than -2^31')");
 
     /* CPB wrote the aliases itself rather than going through update_psr_flags,
@@ -5311,44 +5311,44 @@ static void test_unsigned_family_and_cpb_set_the_condition_code(void)
     cpu_set_acs(sys, 1);
 
     /* ---- UAD: CC = 2 on carry, 0 when exact ---- */
-    sys->cpu.ACC = 0xFFFFFFFEu; sys->cpu.cc = 0xFF; sys->cpu.PSR = 0;
-    sys->cpu.PC = CODE; mem_write32_phys(sys, CODE, UW(OP_UAD, 3));
+    sys->cpu->ACC = 0xFFFFFFFEu; sys->cpu->cc = 0xFF; sys->cpu->PSR = 0;
+    sys->cpu->PC = CODE; mem_write32_phys(sys, CODE, UW(OP_UAD, 3));
     cpu_step(sys);
-    check_eq(sys->cpu.ACC, 1u, "UAD: 0xFFFFFFFE + 3 wraps to 1");
-    check_eq(sys->cpu.cc, 2, "UAD sets CC = 2 (carry) when the sum exceeds 32 bits");
+    check_eq(sys->cpu->ACC, 1u, "UAD: 0xFFFFFFFE + 3 wraps to 1");
+    check_eq(sys->cpu->cc, 2, "UAD sets CC = 2 (carry) when the sum exceeds 32 bits");
 
-    sys->cpu.ACC = 10; sys->cpu.cc = 0xFF; sys->cpu.PSR = 0;
-    sys->cpu.PC = CODE; mem_write32_phys(sys, CODE, UW(OP_UAD, 5));
+    sys->cpu->ACC = 10; sys->cpu->cc = 0xFF; sys->cpu->PSR = 0;
+    sys->cpu->PC = CODE; mem_write32_phys(sys, CODE, UW(OP_UAD, 5));
     cpu_step(sys);
-    check_eq(sys->cpu.ACC, 15u, "UAD: 10 + 5");
-    check_eq(sys->cpu.cc, 0, "UAD sets CC = 0 when the sum is exact");
+    check_eq(sys->cpu->ACC, 15u, "UAD: 10 + 5");
+    check_eq(sys->cpu->cc, 0, "UAD sets CC = 0 when the sum is exact");
 
     /* ---- USB: CC = 1 on borrow, 0 when exact ---- */
-    sys->cpu.ACC = 5; sys->cpu.cc = 0xFF; sys->cpu.PSR = 0;
-    sys->cpu.PC = CODE; mem_write32_phys(sys, CODE, UW(OP_USB, 10));
+    sys->cpu->ACC = 5; sys->cpu->cc = 0xFF; sys->cpu->PSR = 0;
+    sys->cpu->PC = CODE; mem_write32_phys(sys, CODE, UW(OP_USB, 10));
     cpu_step(sys);
-    check_eq(sys->cpu.ACC, 0xFFFFFFFBu, "USB: 5 - 10 wraps");
-    check_eq(sys->cpu.cc, 1, "USB sets CC = 1 (borrow) when the result goes below zero");
+    check_eq(sys->cpu->ACC, 0xFFFFFFFBu, "USB: 5 - 10 wraps");
+    check_eq(sys->cpu->cc, 1, "USB sets CC = 1 (borrow) when the result goes below zero");
 
-    sys->cpu.ACC = 10; sys->cpu.cc = 0xFF;
-    sys->cpu.PC = CODE; mem_write32_phys(sys, CODE, UW(OP_USB, 5));
+    sys->cpu->ACC = 10; sys->cpu->cc = 0xFF;
+    sys->cpu->PC = CODE; mem_write32_phys(sys, CODE, UW(OP_USB, 5));
     cpu_step(sys);
-    check_eq(sys->cpu.ACC, 5u, "USB: 10 - 5");
-    check_eq(sys->cpu.cc, 0, "USB sets CC = 0 when the subtraction is exact");
+    check_eq(sys->cpu->ACC, 5u, "USB: 10 - 5");
+    check_eq(sys->cpu->cc, 0, "USB sets CC = 0 when the subtraction is exact");
 
     /* ---- URSB: OP - ACC, so the borrow test reverses ---- */
-    sys->cpu.ACC = 10; sys->cpu.cc = 0xFF;
-    sys->cpu.PC = CODE; mem_write32_phys(sys, CODE, UW(OP_URSB, 5));
+    sys->cpu->ACC = 10; sys->cpu->cc = 0xFF;
+    sys->cpu->PC = CODE; mem_write32_phys(sys, CODE, UW(OP_URSB, 5));
     cpu_step(sys);
-    check_eq(sys->cpu.ACC, 0xFFFFFFFBu,
+    check_eq(sys->cpu->ACC, 0xFFFFFFFBu,
              "URSB computes OP - ACC, not ACC - OP: 5 - 10 wraps");
-    check_eq(sys->cpu.cc, 1, "URSB sets CC = 1 (borrow)");
+    check_eq(sys->cpu->cc, 1, "URSB sets CC = 1 (borrow)");
 
-    sys->cpu.ACC = 5; sys->cpu.cc = 0xFF;
-    sys->cpu.PC = CODE; mem_write32_phys(sys, CODE, UW(OP_URSB, 10));
+    sys->cpu->ACC = 5; sys->cpu->cc = 0xFF;
+    sys->cpu->PC = CODE; mem_write32_phys(sys, CODE, UW(OP_URSB, 10));
     cpu_step(sys);
-    check_eq(sys->cpu.ACC, 5u, "URSB: 10 - 5");
-    check_eq(sys->cpu.cc, 0, "URSB sets CC = 0 when exact");
+    check_eq(sys->cpu->ACC, 5u, "URSB: 10 - 5");
+    check_eq(sys->cpu->cc, 0, "URSB sets CC = 0 when exact");
 
     /* ---- CPB: unsigned compare of B against OP ---- */
     struct { uint32_t b, op; uint8_t cc; } cmps[] = {
@@ -5359,18 +5359,18 @@ static void test_unsigned_family_and_cpb_set_the_condition_code(void)
         { 1, 0xFFFFFFFFu, 2 },   /* and the reverse               */
     };
     for (unsigned i = 0; i < sizeof cmps / sizeof cmps[0]; i++) {
-        sys->cpu.B = cmps[i].b;
-        sys->cpu.cc = 0xFF; sys->cpu.PSR = 0;
-        sys->cpu.PC = CODE;
+        sys->cpu->B = cmps[i].b;
+        sys->cpu->cc = 0xFF; sys->cpu->PSR = 0;
+        sys->cpu->PC = CODE;
         mem_write32_phys(sys, CODE, UW(OP_CPB, cmps[i].op));
         cpu_step(sys);
         char msg[112];
         snprintf(msg, sizeof msg,
                  "CPB: B = 0x%08X against OP = 0x%08X gives CC = %u",
                  cmps[i].b, cmps[i].op, cmps[i].cc);
-        check_eq(sys->cpu.cc, cmps[i].cc, msg);
+        check_eq(sys->cpu->cc, cmps[i].cc, msg);
     }
-    check_eq(sys->cpu.PSR & (PSR_D | PSR_OV), 0u,
+    check_eq(sys->cpu->PSR & (PSR_D | PSR_OV), 0u,
              "CPB no longer sets bit 12 or bit 14 on the way to setting CC -- it "
              "used to set overflow for 'B < OP'");
 
@@ -5409,43 +5409,43 @@ static void test_logical_and_shift_group_executes(void)
      * untested here.  The first attempt used 0xF0F0F0F0 and 0xFF00FF00, both
      * far above the ceiling, and got silently truncated operands -- which is
      * precisely the trap the previous rounds kept falling into. */
-    sys->cpu.ACC = 0x00FF00u; sys->cpu.ACC_HI = 0;
-    sys->cpu.PC = CODE; mem_write32_phys(sys, CODE, LGW(OP_AND, 0x00F000u));
+    sys->cpu->ACC = 0x00FF00u; sys->cpu->ACC_HI = 0;
+    sys->cpu->PC = CODE; mem_write32_phys(sys, CODE, LGW(OP_AND, 0x00F000u));
     cpu_step(sys);
-    check_eq(sys->cpu.ACC, 0x00F000u, "AND: ACC' = ACC & OP");
+    check_eq(sys->cpu->ACC, 0x00F000u, "AND: ACC' = ACC & OP");
 
-    sys->cpu.ACC = 0x00F000u;
-    sys->cpu.PC = CODE; mem_write32_phys(sys, CODE, LGW(OP_OR, 0x000F00u));
+    sys->cpu->ACC = 0x00F000u;
+    sys->cpu->PC = CODE; mem_write32_phys(sys, CODE, LGW(OP_OR, 0x000F00u));
     cpu_step(sys);
-    check_eq(sys->cpu.ACC, 0x00FF00u, "OR: ACC' = ACC v OP");
+    check_eq(sys->cpu->ACC, 0x00FF00u, "OR: ACC' = ACC v OP");
 
-    sys->cpu.ACC = 0x00FFFFu;
-    sys->cpu.PC = CODE; mem_write32_phys(sys, CODE, LGW(OP_NEQ, 0x00F0Fu));
+    sys->cpu->ACC = 0x00FFFFu;
+    sys->cpu->PC = CODE; mem_write32_phys(sys, CODE, LGW(OP_NEQ, 0x00F0Fu));
     cpu_step(sys);
-    check_eq(sys->cpu.ACC, 0x00F0F0u, "NEQ: ACC' = ACC # OP, the complement");
+    check_eq(sys->cpu->ACC, 0x00F0F0u, "NEQ: ACC' = ACC # OP, the complement");
 
     /* ---- IRSB: OP - ACC, the operands reversed from ISB ---- */
-    sys->cpu.ACC = 5; sys->cpu.ACC_HI = 0;
-    sys->cpu.PC = CODE; mem_write32_phys(sys, CODE, LGW(OP_IRSB, 10));
+    sys->cpu->ACC = 5; sys->cpu->ACC_HI = 0;
+    sys->cpu->PC = CODE; mem_write32_phys(sys, CODE, LGW(OP_IRSB, 10));
     cpu_step(sys);
-    check_eq(sys->cpu.ACC, 5u, "IRSB computes OP - ACC: 10 - 5 = 5");
-    sys->cpu.ACC = 10;
-    sys->cpu.PC = CODE; mem_write32_phys(sys, CODE, LGW(OP_IRSB, 5));
+    check_eq(sys->cpu->ACC, 5u, "IRSB computes OP - ACC: 10 - 5 = 5");
+    sys->cpu->ACC = 10;
+    sys->cpu->PC = CODE; mem_write32_phys(sys, CODE, LGW(OP_IRSB, 5));
     cpu_step(sys);
-    check_eq(sys->cpu.ACC, 0xFFFFFFFBu, "IRSB: 5 - 10 is -5, which wraps to 0xFFFFFFFB");
+    check_eq(sys->cpu->ACC, 0xFFFFFFFBu, "IRSB: 5 - 10 is -5, which wraps to 0xFFFFFFFB");
 
     /* ---- ISH: left on a positive count, arithmetic right on a negative one ----
      * A negative count is the 18-bit two's-complement N, so -3 is 0x3FFFD.
      * The count is masked to 5 bits, so -3 is 3 places right. */
-    sys->cpu.ACC = 0x00000100u;
-    sys->cpu.PC = CODE; mem_write32_phys(sys, CODE, LGW(OP_ISH, 4));
+    sys->cpu->ACC = 0x00000100u;
+    sys->cpu->PC = CODE; mem_write32_phys(sys, CODE, LGW(OP_ISH, 4));
     cpu_step(sys);
-    check_eq(sys->cpu.ACC, 0x00001000u, "ISH +4 shifts ACC left four places");
+    check_eq(sys->cpu->ACC, 0x00001000u, "ISH +4 shifts ACC left four places");
 
-    sys->cpu.ACC = 0x00001000u;
-    sys->cpu.PC = CODE; mem_write32_phys(sys, CODE, LGW(OP_ISH, (uint32_t)(int32_t)-3 & 0x3FFFFu));
+    sys->cpu->ACC = 0x00001000u;
+    sys->cpu->PC = CODE; mem_write32_phys(sys, CODE, LGW(OP_ISH, (uint32_t)(int32_t)-3 & 0x3FFFFu));
     cpu_step(sys);
-    check_eq(sys->cpu.ACC, 0x00000200u,
+    check_eq(sys->cpu->ACC, 0x00000200u,
              "ISH -3 shifts ACC right arithmetically three places");
 
     /* WHAT CC REPORTS.  It is a shift-loss report, not the sign of the result.
@@ -5460,65 +5460,65 @@ static void test_logical_and_shift_group_executes(void)
      * the ICL card's "OV, CC set" via a comment here.  A rightward shift that
      * keeps the sign and loses nothing therefore reports 0, not 1 -- and a
      * LEFTWARD shift reports 3, which no result-sign encoding can produce. */
-    sys->cpu.ACC = 0x80000000u;
-    sys->cpu.PC = CODE; mem_write32_phys(sys, CODE, LGW(OP_ISH, (uint32_t)(int32_t)-1 & 0x3FFFFu));
+    sys->cpu->ACC = 0x80000000u;
+    sys->cpu->PC = CODE; mem_write32_phys(sys, CODE, LGW(OP_ISH, (uint32_t)(int32_t)-1 & 0x3FFFFu));
     cpu_step(sys);
-    check_eq(sys->cpu.ACC, 0xC0000000u, "ISH -1 on 0x80000000 keeps the sign");
-    check_eq(sys->cpu.cc, 0,
+    check_eq(sys->cpu->ACC, 0xC0000000u, "ISH -1 on 0x80000000 keeps the sign");
+    check_eq(sys->cpu->cc, 0,
              "and reports CC = 0, because the one bit shifted off was a 0 -- "
              "9.15 scores what was LOST, not the sign of the result, and this "
              "result is negative");
 
     /* Now a rightward shift that loses a 1.  0x80000003 shifted right one place
      * drops bit 0, which was 1, so the LAST bit shifted off is 1 and CC = 2. */
-    sys->cpu.ACC = 0x80000003u;
-    sys->cpu.PC = CODE; mem_write32_phys(sys, CODE, LGW(OP_ISH, (uint32_t)(int32_t)-1 & 0x3FFFFu));
+    sys->cpu->ACC = 0x80000003u;
+    sys->cpu->PC = CODE; mem_write32_phys(sys, CODE, LGW(OP_ISH, (uint32_t)(int32_t)-1 & 0x3FFFFu));
     cpu_step(sys);
-    check_eq(sys->cpu.ACC, 0xC0000001u, "ISH -1 on 0x80000003 keeps bit 0 of the rest");
-    check_eq(sys->cpu.cc, 2,
+    check_eq(sys->cpu->ACC, 0xC0000001u, "ISH -1 on 0x80000003 keeps bit 0 of the rest");
+    check_eq(sys->cpu->cc, 2,
              "and reports CC = 2 -- the last bit shifted off the right was 1");
 
     /* Losing some 1's but ending on a 0 is the case that separates codes 1 and
      * 2: 0x8000000D shifted right two places drops bits 0-1 = 0b01, so a 1 was
      * lost, and the LAST to leave -- bit 1, the higher of the two -- was 0. */
-    sys->cpu.ACC = 0x8000000Du;
-    sys->cpu.PC = CODE; mem_write32_phys(sys, CODE, LGW(OP_ISH, (uint32_t)(int32_t)-2 & 0x3FFFFu));
+    sys->cpu->ACC = 0x8000000Du;
+    sys->cpu->PC = CODE; mem_write32_phys(sys, CODE, LGW(OP_ISH, (uint32_t)(int32_t)-2 & 0x3FFFFu));
     cpu_step(sys);
-    check_eq(sys->cpu.cc, 1,
+    check_eq(sys->cpu->cc, 1,
              "CC = 1 when 1's were lost but the last bit shifted off was 0 -- the "
              "case a sign reading cannot produce at all, since the result here is "
              "negative and would have scored 1 by accident");
 
     /* A leftward shift reports 3 unconditionally -- the code that has no
      * counterpart in any result-sign encoding. */
-    sys->cpu.ACC = 0x40000000u;
-    sys->cpu.PC = CODE; mem_write32_phys(sys, CODE, LGW(OP_ISH, 1));
+    sys->cpu->ACC = 0x40000000u;
+    sys->cpu->PC = CODE; mem_write32_phys(sys, CODE, LGW(OP_ISH, 1));
     cpu_step(sys);
-    check_eq(sys->cpu.ACC, 0x80000000u, "ISH +1 on 0x40000000 reaches bit 31");
-    check_eq(sys->cpu.cc, 3,
+    check_eq(sys->cpu->ACC, 0x80000000u, "ISH +1 on 0x40000000 reaches bit 31");
+    check_eq(sys->cpu->cc, 3,
              "and a LEFTWARD shift reports CC = 3 -- 9.15's fourth code, which "
              "the old result-sign reading could never produce");
 
     /* OV, which 9.15 also specifies and the handler never touched: a leftward
      * shift sets OV if bit 0 changes during it, and a rightward shift clears
      * OV. */
-    sys->cpu.ACC = 0x00000001u; sys->cpu.PSR &= ~(uint32_t)PSR_OV;
-    sys->cpu.PC = CODE; mem_write32_phys(sys, CODE, LGW(OP_ISH, 4));
+    sys->cpu->ACC = 0x00000001u; sys->cpu->PSR &= ~(uint32_t)PSR_OV;
+    sys->cpu->PC = CODE; mem_write32_phys(sys, CODE, LGW(OP_ISH, 4));
     cpu_step(sys);
-    check(sys->cpu.PSR & PSR_OV,
+    check(sys->cpu->PSR & PSR_OV,
            "ISH +4 on an ODD accumulator sets OV, because bit 0 changes");
 
-    sys->cpu.ACC = 0x00000010u; sys->cpu.PSR &= ~(uint32_t)PSR_OV;
-    sys->cpu.PC = CODE; mem_write32_phys(sys, CODE, LGW(OP_ISH, 4));
+    sys->cpu->ACC = 0x00000010u; sys->cpu->PSR &= ~(uint32_t)PSR_OV;
+    sys->cpu->PC = CODE; mem_write32_phys(sys, CODE, LGW(OP_ISH, 4));
     cpu_step(sys);
-    check_eq(sys->cpu.PSR & PSR_OV, 0u,
+    check_eq(sys->cpu->PSR & PSR_OV, 0u,
              "and an EVEN accumulator leaves OV clear, because bit 0 never "
              "changes");
 
-    sys->cpu.ACC = 0x00000011u; sys->cpu.PSR |= PSR_OV;
-    sys->cpu.PC = CODE; mem_write32_phys(sys, CODE, LGW(OP_ISH, (uint32_t)(int32_t)-1 & 0x3FFFFu));
+    sys->cpu->ACC = 0x00000011u; sys->cpu->PSR |= PSR_OV;
+    sys->cpu->PC = CODE; mem_write32_phys(sys, CODE, LGW(OP_ISH, (uint32_t)(int32_t)-1 & 0x3FFFFu));
     cpu_step(sys);
-    check_eq(sys->cpu.PSR & PSR_OV, 0u,
+    check_eq(sys->cpu->PSR & PSR_OV, 0u,
              "a rightward shift CLEARS OV -- 9.15 says so, so a stale overflow "
              "cannot survive a shift");
 
@@ -5594,69 +5594,69 @@ static void test_decimal_group_executes(void)
     #define STEP(op, operand_word) do {                              \
         cpu_set_acs(sys, 1);                                          \
         mem_write32_phys(sys, CELL, (operand_word));                  \
-        sys->cpu.PC = CODE; mem_write32_phys(sys, CODE, MEMW(op, N)); \
+        sys->cpu->PC = CODE; mem_write32_phys(sys, CODE, MEMW(op, N)); \
         cpu_step(sys);                                               \
     } while (0)
-    sys->cpu.LNB = LNB;
+    sys->cpu->LNB = LNB;
 
     /* ---- DAD 9.32: ACC + OP ---- */
-    sys->cpu.ACC = POS(40); sys->cpu.cc = 0x33;
+    sys->cpu->ACC = POS(40); sys->cpu->cc = 0x33;
     STEP(OP_DAD, POS(2));
-    check_eq(sys->cpu.ACC, POS(42),
+    check_eq(sys->cpu->ACC, POS(42),
              "DAD: 40 + 2 is 42 in packed decimal, #C sign -- the old handler "
              "computed 0x28 + 0x02, a different number");
-    check_eq(sys->cpu.cc, 0x33u, "DAD leaves CC unaltered -- 9.32 says so");
+    check_eq(sys->cpu->cc, 0x33u, "DAD leaves CC unaltered -- 9.32 says so");
 
     /* Sign handling, which binary arithmetic could not express at all. */
-    sys->cpu.ACC = NEG(5);
+    sys->cpu->ACC = NEG(5);
     STEP(OP_DAD, POS(3));
-    check_eq(sys->cpu.ACC, NEG(2),
+    check_eq(sys->cpu->ACC, NEG(2),
              "DAD: -5 + 3 is -2 -- opposite signs subtract and the result keeps "
              "the sign of the larger magnitude");
-    sys->cpu.ACC = POS(3);
+    sys->cpu->ACC = POS(3);
     STEP(OP_DAD, NEG(5));
-    check_eq(sys->cpu.ACC, NEG(2),
+    check_eq(sys->cpu->ACC, NEG(2),
              "DAD: 3 + -5 is -2 -- the operand's sign, and the result is not "
              "simply negative because the operand was");
-    sys->cpu.ACC = POS(5);
+    sys->cpu->ACC = POS(5);
     STEP(OP_DAD, NEG(5));
-    check_eq(sys->cpu.ACC, POS(0),
+    check_eq(sys->cpu->ACC, POS(0),
              "DAD: 5 + -5 is zero, and 9.31 says a zero result carries #C, not the "
              "sign of either operand");
-    sys->cpu.ACC = DEC(5, 0xA);               /* #A is a POSITIVE code (fig 50) */
+    sys->cpu->ACC = DEC(5, 0xA);               /* #A is a POSITIVE code (fig 50) */
     STEP(OP_DAD, POS(1));
-    check_eq(sys->cpu.ACC, POS(6),
+    check_eq(sys->cpu->ACC, POS(6),
              "DAD: an operand with sign code #A is positive -- the sign test is a "
              "membership test over #A/#C/#E/#F and #B/#D, not equality with #D");
 
     /* ---- DSB 9.32: "equivalent to changing the sign of the operand and adding" ---- */
-    sys->cpu.ACC = POS(40);
+    sys->cpu->ACC = POS(40);
     STEP(OP_DSB, POS(7));
-    check_eq(sys->cpu.ACC, POS(33), "DSB: 40 - 7 is 33");
-    sys->cpu.ACC = POS(5);
+    check_eq(sys->cpu->ACC, POS(33), "DSB: 40 - 7 is 33");
+    sys->cpu->ACC = POS(5);
     STEP(OP_DSB, NEG(9));
-    check_eq(sys->cpu.ACC, POS(14),
+    check_eq(sys->cpu->ACC, POS(14),
              "DSB: 5 - -9 is 14 -- subtracting a negative adds, which is what "
              "'change the sign of the operand and add' means");
 
     /* ---- DRSB 9.33: OP - ACC, i.e. 9.32 with ACC's sign flipped ---- */
-    sys->cpu.ACC = POS(10);
+    sys->cpu->ACC = POS(10);
     STEP(OP_DRSB, POS(25));
-    check_eq(sys->cpu.ACC, POS(15), "DRSB: 25 - 10 is 15");
-    sys->cpu.ACC = POS(25);
+    check_eq(sys->cpu->ACC, POS(15), "DRSB: 25 - 10 is 15");
+    sys->cpu->ACC = POS(25);
     STEP(OP_DRSB, POS(10));
-    check_eq(sys->cpu.ACC, NEG(15),
+    check_eq(sys->cpu->ACC, NEG(15),
              "DRSB: 10 - 25 is -15, carried as digits 0x015 with a #D sign -- the "
              "old expectation was 0xFFFFFFF1, a two's-complement value that is not "
              "a packed decimal number at all");
 
     /* ---- DMY 9.36 ---- */
-    sys->cpu.ACC = POS(7);
+    sys->cpu->ACC = POS(7);
     STEP(OP_DMY, POS(6));
-    check_eq(sys->cpu.ACC, POS(42), "DMY: 7 . 6 is 42");
-    sys->cpu.ACC = NEG(5);
+    check_eq(sys->cpu->ACC, POS(42), "DMY: 7 . 6 is 42");
+    sys->cpu->ACC = NEG(5);
     STEP(OP_DMY, POS(3));
-    check_eq(sys->cpu.ACC, NEG(15),
+    check_eq(sys->cpu->ACC, NEG(15),
              "DMY: -5 . 3 is -15 -- the product's sign is the exclusive-or of the "
              "operands'");
 
@@ -5664,56 +5664,56 @@ static void test_decimal_group_executes(void)
      * sign digit) apart from the overflowed digit", so the low digits survive
      * and OV is set.  This is the case a "leave it undefined" implementation
      * cannot satisfy. */
-    sys->cpu.ACC = POS(9999999u); sys->cpu.PSR &= ~(uint32_t)PSR_OV;
+    sys->cpu->ACC = POS(9999999u); sys->cpu->PSR &= ~(uint32_t)PSR_OV;
     STEP(OP_DAD, POS(1));
-    check_eq(sys->cpu.ACC, POS(0),
+    check_eq(sys->cpu->ACC, POS(0),
              "DAD: 9999999 + 1 overflows 7 digits and keeps the digits that fit, "
              "which are all zero");
-    check(sys->cpu.PSR & PSR_OV, "and sets OV");
+    check(sys->cpu->PSR & PSR_OV, "and sets OV");
 
-    sys->cpu.ACC = POS(9999999u); sys->cpu.PSR &= ~(uint32_t)PSR_OV;
+    sys->cpu->ACC = POS(9999999u); sys->cpu->PSR &= ~(uint32_t)PSR_OV;
     STEP(OP_DMY, POS(2));
-    check_eq(sys->cpu.ACC, POS(9999998u),
+    check_eq(sys->cpu->ACC, POS(9999998u),
              "DMY: 9999999 . 2 overflows and reports 9999998, the product with the "
              "overflowed digit dropped");
-    check(sys->cpu.PSR & PSR_OV, "and sets OV");
+    check(sys->cpu->PSR & PSR_OV, "and sets OV");
 
-    sys->cpu.ACC = POS(2); sys->cpu.PSR |= PSR_OV;
+    sys->cpu->ACC = POS(2); sys->cpu->PSR |= PSR_OV;
     STEP(OP_DMY, POS(3));
-    check_eq(sys->cpu.PSR & PSR_OV, 0u,
+    check_eq(sys->cpu->PSR & PSR_OV, 0u,
              "and CLEARS OV when the product fits, so a stale overflow does not "
              "survive a decimal operation");
 
     /* ---- DDV 9.38 / DRDV 9.39: a quotient cannot overflow, so OV is cleared ---- */
-    sys->cpu.ACC = POS(84);
+    sys->cpu->ACC = POS(84);
     STEP(OP_DDV, POS(2));
-    check_eq(sys->cpu.ACC, POS(42), "DDV: 84 / 2 is 42");
-    sys->cpu.ACC = NEG(84);
+    check_eq(sys->cpu->ACC, POS(42), "DDV: 84 / 2 is 42");
+    sys->cpu->ACC = NEG(84);
     STEP(OP_DDV, POS(2));
-    check_eq(sys->cpu.ACC, NEG(42), "DDV: -84 / 2 is -42");
+    check_eq(sys->cpu->ACC, NEG(42), "DDV: -84 / 2 is -42");
 
-    sys->cpu.ACC = POS(2);
+    sys->cpu->ACC = POS(2);
     STEP(OP_DRDV, POS(84));
-    check_eq(sys->cpu.ACC, POS(42),
+    check_eq(sys->cpu->ACC, POS(42),
              "DRDV: the OPERAND is the dividend and ACC the divisor -- 84 / 2");
-    sys->cpu.ACC = POS(2);
+    sys->cpu->ACC = POS(2);
     STEP(OP_DRDV, NEG(84));
-    check_eq(sys->cpu.ACC, NEG(42), "DRDV: 2 divides -84 to -42");
+    check_eq(sys->cpu->ACC, NEG(42), "DRDV: 2 divides -84 to -42");
 
     /* Zero divisor: 9.38 says the result is undefined, OV is CLEARED, and the
      * zero-divide interrupt occurs unless masked.  The sign nibble is not a
      * numeric digit, so -0 is still zero. */
-    sys->cpu.ACC = POS(42); sys->cpu.PSR |= PSR_OV;
+    sys->cpu->ACC = POS(42); sys->cpu->PSR |= PSR_OV;
     STEP(OP_DDV, POS(0));
-    check_eq(sys->cpu.ACC, POS(42), "DDV by zero leaves ACC alone");
-    check_eq(sys->cpu.PSR & PSR_OV, 0u, "and clears OV, as 9.38 requires");
+    check_eq(sys->cpu->ACC, POS(42), "DDV by zero leaves ACC alone");
+    check_eq(sys->cpu->PSR & PSR_OV, 0u, "and clears OV, as 9.38 requires");
 
-    sys->cpu.ACC = NEG(0); sys->cpu.PSR |= PSR_OV;
+    sys->cpu->ACC = NEG(0); sys->cpu->PSR |= PSR_OV;
     STEP(OP_DRDV, POS(42));
-    check_eq(sys->cpu.ACC, NEG(0),
+    check_eq(sys->cpu->ACC, NEG(0),
              "DRDV with a zero ACC leaves it alone -- the old handler skipped this "
              "silently, leaving stale data and no report");
-    check_eq(sys->cpu.PSR & PSR_OV, 0u, "and clears OV");
+    check_eq(sys->cpu->PSR & PSR_OV, 0u, "and clears OV");
 
     /* ---- DCP 9.34: the one in this group that DOES set CC ----
      * "The operand is compared with the contents of ACC.  ACC and OV are
@@ -5739,93 +5739,93 @@ static void test_decimal_group_executes(void)
         { NEG(7),     NEG(7),     0 },
     };
     for (unsigned i = 0; i < sizeof cmps / sizeof cmps[0]; i++) {
-        sys->cpu.ACC = cmps[i].acc;
-        sys->cpu.cc = 0xFF; sys->cpu.PSR = 0;
+        sys->cpu->ACC = cmps[i].acc;
+        sys->cpu->cc = 0xFF; sys->cpu->PSR = 0;
         cpu_set_acs(sys, 1);
         mem_write32_phys(sys, CELL, cmps[i].op);
-        sys->cpu.PC = CODE; mem_write32_phys(sys, CODE, MEMW(OP_DCP, N));
+        sys->cpu->PC = CODE; mem_write32_phys(sys, CODE, MEMW(OP_DCP, N));
         cpu_step(sys);
         char msg[112];
         snprintf(msg, sizeof msg, "DCP: ACC = %08X against OP = %08X gives CC = %u",
                  cmps[i].acc, cmps[i].op, cmps[i].cc);
-        check_eq(sys->cpu.cc, cmps[i].cc, msg);
+        check_eq(sys->cpu->cc, cmps[i].cc, msg);
     }
-    check_eq(sys->cpu.PSR & (PSR_D | PSR_OV), 0u,
+    check_eq(sys->cpu->PSR & (PSR_D | PSR_OV), 0u,
              "DCP no longer sets bit 12 or bit 14 on the way to setting CC");
 
     /* ---- CBIN 9.43 / CDEC 9.44: decimal <-> fixed-point binary ----
      * These are the pair that settles what the digit field means, and they are
      * why "the digit field is not a binary integer" is a fact here rather than a
      * comment: 0x000040 is forty as packed decimal and sixty-four as binary. */
-    sys->cpu.ACC = POS(42); sys->cpu.ACC_HI = 0; cpu_set_acs(sys, 1);
-    sys->cpu.cc = 0x33; sys->cpu.PSR |= PSR_OV;
-    sys->cpu.PC = CODE; mem_write32_phys(sys, CODE, MEMW(OP_CBIN, N));
+    sys->cpu->ACC = POS(42); sys->cpu->ACC_HI = 0; cpu_set_acs(sys, 1);
+    sys->cpu->cc = 0x33; sys->cpu->PSR |= PSR_OV;
+    sys->cpu->PC = CODE; mem_write32_phys(sys, CODE, MEMW(OP_CBIN, N));
     cpu_step(sys);
-    check_eq(sys->cpu.ACC, 42u,
+    check_eq(sys->cpu->ACC, 42u,
              "CBIN turns packed decimal 42 (0x000042) into fixed-point binary 42 "
              "-- the same digits, read as a value rather than as a digit string.  "
              "A binary read of the digit field would have given 0x42 = 66");
     check_eq(cpu_get_acs(sys), 1, "and leaves ACS alone");
-    check_eq(sys->cpu.PSR & PSR_OV, 0u, "and clears OV");
-    check_eq(sys->cpu.cc, 0x33u, "and leaves CC unaltered");
+    check_eq(sys->cpu->PSR & PSR_OV, 0u, "and clears OV");
+    check_eq(sys->cpu->cc, 0x33u, "and leaves CC unaltered");
 
-    sys->cpu.ACC = NEG(42); sys->cpu.ACC_HI = 0; cpu_set_acs(sys, 1);
-    sys->cpu.PC = CODE; mem_write32_phys(sys, CODE, MEMW(OP_CBIN, N));
+    sys->cpu->ACC = NEG(42); sys->cpu->ACC_HI = 0; cpu_set_acs(sys, 1);
+    sys->cpu->PC = CODE; mem_write32_phys(sys, CODE, MEMW(OP_CBIN, N));
     cpu_step(sys);
-    check_eq(sys->cpu.ACC, (uint32_t)-42,
+    check_eq(sys->cpu->ACC, (uint32_t)-42,
              "CBIN of a #D-signed value is negative in 2's complement, per 9.43");
 
     /* A value above 9 in one nibble is where the two readings diverge most: the
      * digit field 0x000012 is twelve as decimal and eighteen as binary. */
-    sys->cpu.ACC = POS(12); sys->cpu.ACC_HI = 0; cpu_set_acs(sys, 1);
-    sys->cpu.PC = CODE; mem_write32_phys(sys, CODE, MEMW(OP_CBIN, N));
+    sys->cpu->ACC = POS(12); sys->cpu->ACC_HI = 0; cpu_set_acs(sys, 1);
+    sys->cpu->PC = CODE; mem_write32_phys(sys, CODE, MEMW(OP_CBIN, N));
     cpu_step(sys);
-    check_eq(sys->cpu.ACC, 12u,
+    check_eq(sys->cpu->ACC, 12u,
              "CBIN of decimal 12 is 12, not 18 -- nibble 0xC is a digit, not a "
              "hexadecimal C");
 
     /* CDEC is the inverse and DOUBLES ACS, because a signed 32-bit range needs
      * ten decimal digits and 9.31 gives ACS = 32 exactly seven. */
-    sys->cpu.ACC = 42; sys->cpu.ACC_HI = 0; cpu_set_acs(sys, 1);
-    sys->cpu.cc = 0x33; sys->cpu.PSR |= PSR_OV;
-    sys->cpu.PC = CODE; mem_write32_phys(sys, CODE, MEMW(OP_CDEC, N));
+    sys->cpu->ACC = 42; sys->cpu->ACC_HI = 0; cpu_set_acs(sys, 1);
+    sys->cpu->cc = 0x33; sys->cpu->PSR |= PSR_OV;
+    sys->cpu->PC = CODE; mem_write32_phys(sys, CODE, MEMW(OP_CDEC, N));
     cpu_step(sys);
     check_eq(cpu_get_acs(sys), 2, "CDEC doubles ACS -- 9.44 says so, and it must");
-    check_eq((uint64_t)sys->cpu.ACC << 32 | sys->cpu.ACC_HI, tbcd64(42, 0xC),
+    check_eq((uint64_t)sys->cpu->ACC << 32 | sys->cpu->ACC_HI, tbcd64(42, 0xC),
              "CDEC turns binary 42 into packed decimal 42");
-    check_eq(sys->cpu.PSR & PSR_OV, 0u, "and clears OV");
-    check_eq(sys->cpu.cc, 0x33u, "and leaves CC unaltered");
+    check_eq(sys->cpu->PSR & PSR_OV, 0u, "and clears OV");
+    check_eq(sys->cpu->cc, 0x33u, "and leaves CC unaltered");
 
     /* INT32_MIN is the case that forces the widening: 2,147,483,648 is ten
      * digits, so it cannot be stored at ACS = 32 in decimal at all. */
-    sys->cpu.ACC = 0x80000000u; sys->cpu.ACC_HI = 0; cpu_set_acs(sys, 1);
-    sys->cpu.PC = CODE; mem_write32_phys(sys, CODE, MEMW(OP_CDEC, N));
+    sys->cpu->ACC = 0x80000000u; sys->cpu->ACC_HI = 0; cpu_set_acs(sys, 1);
+    sys->cpu->PC = CODE; mem_write32_phys(sys, CODE, MEMW(OP_CDEC, N));
     cpu_step(sys);
-    check_eq((uint64_t)sys->cpu.ACC << 32 | sys->cpu.ACC_HI,
+    check_eq((uint64_t)sys->cpu->ACC << 32 | sys->cpu->ACC_HI,
              tbcd64(2147483648u, 0xD),
              "CDEC of INT32_MIN gives -2147483648, ten digits with a #D sign -- "
              "which is exactly why ACS has to double");
 
-    sys->cpu.ACC = (uint32_t)-42; sys->cpu.ACC_HI = 0; cpu_set_acs(sys, 1);
-    sys->cpu.PC = CODE; mem_write32_phys(sys, CODE, MEMW(OP_CDEC, N));
+    sys->cpu->ACC = (uint32_t)-42; sys->cpu->ACC_HI = 0; cpu_set_acs(sys, 1);
+    sys->cpu->PC = CODE; mem_write32_phys(sys, CODE, MEMW(OP_CDEC, N));
     cpu_step(sys);
-    check_eq((uint64_t)sys->cpu.ACC << 32 | sys->cpu.ACC_HI, tbcd64(42, 0xD),
+    check_eq((uint64_t)sys->cpu->ACC << 32 | sys->cpu->ACC_HI, tbcd64(42, 0xD),
              "CDEC of a negative binary integer gives a #D-signed decimal");
 
-    sys->cpu.ACC = 0; sys->cpu.ACC_HI = 0; cpu_set_acs(sys, 1);
-    sys->cpu.PC = CODE; mem_write32_phys(sys, CODE, MEMW(OP_CDEC, N));
+    sys->cpu->ACC = 0; sys->cpu->ACC_HI = 0; cpu_set_acs(sys, 1);
+    sys->cpu->PC = CODE; mem_write32_phys(sys, CODE, MEMW(OP_CDEC, N));
     cpu_step(sys);
-    check_eq((uint64_t)sys->cpu.ACC << 32 | sys->cpu.ACC_HI, tbcd64(0, 0xC),
+    check_eq((uint64_t)sys->cpu->ACC << 32 | sys->cpu->ACC_HI, tbcd64(0, 0xC),
              "CDEC of zero is zero with a #C sign -- 9.31's rule for zero results");
 
     /* Round trip, which is the property the pair exists for. */
-    sys->cpu.ACC = POS(1234567); sys->cpu.ACC_HI = 0; cpu_set_acs(sys, 1);
-    sys->cpu.PC = CODE; mem_write32_phys(sys, CODE, MEMW(OP_CBIN, N));
+    sys->cpu->ACC = POS(1234567); sys->cpu->ACC_HI = 0; cpu_set_acs(sys, 1);
+    sys->cpu->PC = CODE; mem_write32_phys(sys, CODE, MEMW(OP_CBIN, N));
     cpu_step(sys);
     cpu_set_acs(sys, 1);                     /* CDEC needs 32-bit input */
-    sys->cpu.PC = CODE; mem_write32_phys(sys, CODE, MEMW(OP_CDEC, N));
+    sys->cpu->PC = CODE; mem_write32_phys(sys, CODE, MEMW(OP_CDEC, N));
     cpu_step(sys);
-    check_eq((uint64_t)sys->cpu.ACC << 32 | sys->cpu.ACC_HI, tbcd64(1234567, 0xC),
+    check_eq((uint64_t)sys->cpu->ACC << 32 | sys->cpu->ACC_HI, tbcd64(1234567, 0xC),
              "decimal -> CBIN -> CDEC -> decimal is the identity, at the cost of "
              "having to reset ACS to 1 for CDEC");
 
@@ -5842,15 +5842,15 @@ static void test_decimal_group_executes(void)
     #define SHL1 SHIFT_BY(0x01)
     #define SHR1 SHIFT_BY(0x7F)                  /* 7-bit two's complement -1 */
 
-    sys->cpu.ACC = POS(1234567); sys->cpu.ACC_HI = 0; cpu_set_acs(sys, 1);
-    sys->cpu.PSR |= PSR_OV;
+    sys->cpu->ACC = POS(1234567); sys->cpu->ACC_HI = 0; cpu_set_acs(sys, 1);
+    sys->cpu->PSR |= PSR_OV;
     mem_write32_phys(sys, CELL, SHL1);
-    sys->cpu.PC = CODE; mem_write32_phys(sys, CODE, MEMW(OP_DSH, N));
+    sys->cpu->PC = CODE; mem_write32_phys(sys, CODE, MEMW(OP_DSH, N));
     cpu_step(sys);
-    check_eq(sys->cpu.ACC, POS(2345670),
+    check_eq(sys->cpu->ACC, POS(2345670),
              "DSH +1 moves every digit up one place, zero entering next to the sign: "
              "1234567 -> 2345670 ('all but the least significant 4 bits' = all but the SIGN nibble)");
-    check(sys->cpu.PSR & PSR_OV,
+    check(sys->cpu->PSR & PSR_OV,
            "and sets OV, because the digit shifted off the top was a 1 -- 9.35 "
            "reports the bits lost, and a 1 is a 1");
 
@@ -5858,68 +5858,68 @@ static void test_decimal_group_executes(void)
      * clears OV.  Pairing the two is deliberate: they differ only in the digit
      * that leaves, so an OV implementation that always fires and one that never
      * fires each fail exactly one of them. */
-    sys->cpu.ACC = POS(234567); sys->cpu.ACC_HI = 0; cpu_set_acs(sys, 1);
-    sys->cpu.PSR &= ~(uint32_t)PSR_OV;
+    sys->cpu->ACC = POS(234567); sys->cpu->ACC_HI = 0; cpu_set_acs(sys, 1);
+    sys->cpu->PSR &= ~(uint32_t)PSR_OV;
     mem_write32_phys(sys, CELL, SHL1);
-    sys->cpu.PC = CODE; mem_write32_phys(sys, CODE, MEMW(OP_DSH, N));
+    sys->cpu->PC = CODE; mem_write32_phys(sys, CODE, MEMW(OP_DSH, N));
     cpu_step(sys);
-    check_eq(sys->cpu.ACC, POS(2345670), "DSH +1 on 0234567 gives the same 2345670");
-    check_eq(sys->cpu.PSR & PSR_OV, 0u,
+    check_eq(sys->cpu->ACC, POS(2345670), "DSH +1 on 0234567 gives the same 2345670");
+    check_eq(sys->cpu->PSR & PSR_OV, 0u,
              "but clears OV, because the digit shifted off the top was a 0 -- "
              "same shift, same result, opposite flag");
 
     /* The guard digit is the whole point of "all but the least significant 4
      * bits".  7654321 shifted up one place with the low digit held is 6543201. */
-    sys->cpu.ACC = POS(7654321); sys->cpu.ACC_HI = 0; cpu_set_acs(sys, 1);
-    sys->cpu.PSR &= ~(uint32_t)PSR_OV;
+    sys->cpu->ACC = POS(7654321); sys->cpu->ACC_HI = 0; cpu_set_acs(sys, 1);
+    sys->cpu->PSR &= ~(uint32_t)PSR_OV;
     mem_write32_phys(sys, CELL, SHL1);
-    sys->cpu.PC = CODE; mem_write32_phys(sys, CODE, MEMW(OP_DSH, N));
+    sys->cpu->PC = CODE; mem_write32_phys(sys, CODE, MEMW(OP_DSH, N));
     cpu_step(sys);
-    check_eq(sys->cpu.ACC, POS(6543210),
+    check_eq(sys->cpu->ACC, POS(6543210),
              "DSH +1: 7654321 -> 6543210, the sign held");
 
-    sys->cpu.ACC = POS(1234567); sys->cpu.ACC_HI = 0; cpu_set_acs(sys, 1);
+    sys->cpu->ACC = POS(1234567); sys->cpu->ACC_HI = 0; cpu_set_acs(sys, 1);
     mem_write32_phys(sys, CELL, SHR1);
-    sys->cpu.PC = CODE; mem_write32_phys(sys, CODE, MEMW(OP_DSH, N));
+    sys->cpu->PC = CODE; mem_write32_phys(sys, CODE, MEMW(OP_DSH, N));
     cpu_step(sys);
-    check_eq(sys->cpu.ACC, POS(123456),
+    check_eq(sys->cpu->ACC, POS(123456),
              "DSH -1 shifts down one place with zeros at the top: 1234567 -> 0123456");
 
     /* OV reports a LEFT shift that lost a 1; a right shift cannot lose bits and
      * always clears OV.  9.35 reports the bits lost here, exactly as 9.15 does
      * for ISH. */
-    sys->cpu.ACC = POS(9234567); sys->cpu.ACC_HI = 0; cpu_set_acs(sys, 1);
-    sys->cpu.PSR &= ~(uint32_t)PSR_OV;
+    sys->cpu->ACC = POS(9234567); sys->cpu->ACC_HI = 0; cpu_set_acs(sys, 1);
+    sys->cpu->PSR &= ~(uint32_t)PSR_OV;
     mem_write32_phys(sys, CELL, SHL1);
-    sys->cpu.PC = CODE; mem_write32_phys(sys, CODE, MEMW(OP_DSH, N));
+    sys->cpu->PC = CODE; mem_write32_phys(sys, CODE, MEMW(OP_DSH, N));
     cpu_step(sys);
-    check(sys->cpu.PSR & PSR_OV,
+    check(sys->cpu->PSR & PSR_OV,
            "DSH +1 on 9234567 sets OV, because the digit shifted off the top was "
            "a 9");
 
-    sys->cpu.ACC = POS(1234567); sys->cpu.PSR |= PSR_OV; cpu_set_acs(sys, 1);
+    sys->cpu->ACC = POS(1234567); sys->cpu->PSR |= PSR_OV; cpu_set_acs(sys, 1);
     mem_write32_phys(sys, CELL, SHR1);
-    sys->cpu.PC = CODE; mem_write32_phys(sys, CODE, MEMW(OP_DSH, N));
+    sys->cpu->PC = CODE; mem_write32_phys(sys, CODE, MEMW(OP_DSH, N));
     cpu_step(sys);
-    check_eq(sys->cpu.PSR & PSR_OV, 0u, "and a right shift CLEARS OV");
+    check_eq(sys->cpu->PSR & PSR_OV, 0u, "and a right shift CLEARS OV");
 
     /* Only the low 7 bits are read: an operand with every upper bit set is still
      * -1, not a large positive count.  A 5-bit reading (9.15 ISH's convention)
      * would not even be able to express -1. */
-    sys->cpu.ACC = POS(1234567); sys->cpu.ACC_HI = 0; cpu_set_acs(sys, 1);
+    sys->cpu->ACC = POS(1234567); sys->cpu->ACC_HI = 0; cpu_set_acs(sys, 1);
     mem_write32_phys(sys, CELL, 0xFFFFFF7Fu);
-    sys->cpu.PC = CODE; mem_write32_phys(sys, CODE, MEMW(OP_DSH, N));
+    sys->cpu->PC = CODE; mem_write32_phys(sys, CODE, MEMW(OP_DSH, N));
     cpu_step(sys);
-    check_eq(sys->cpu.ACC, POS(123456),
+    check_eq(sys->cpu->ACC, POS(123456),
              "DSH reads its count from the low 7 bits only, so an operand with "
              "every upper bit set still shifts by -1");
 
     /* A zero shift is a no-op, sign nibble included. */
-    sys->cpu.ACC = NEG(123456); sys->cpu.ACC_HI = 0; cpu_set_acs(sys, 1);
+    sys->cpu->ACC = NEG(123456); sys->cpu->ACC_HI = 0; cpu_set_acs(sys, 1);
     mem_write32_phys(sys, CELL, SHIFT_BY(0));
-    sys->cpu.PC = CODE; mem_write32_phys(sys, CODE, MEMW(OP_DSH, N));
+    sys->cpu->PC = CODE; mem_write32_phys(sys, CODE, MEMW(OP_DSH, N));
     cpu_step(sys);
-    check_eq(sys->cpu.ACC, NEG(123456),
+    check_eq(sys->cpu->ACC, NEG(123456),
              "DSH by 0 leaves the value AND its #D sign alone");
 
     #undef SHR1
@@ -5932,84 +5932,84 @@ static void test_decimal_group_executes(void)
      * Two 7-digit operands give up to 14 digits, which is why the width has to
      * grow: the product of 9999999 . 9999999 does not fit in 7 digits and this is
      * the instruction that exists to make room for it. */
-    sys->cpu.ACC = POS(9999999u); sys->cpu.ACC_HI = 0; sys->cpu.PSR |= PSR_OV;
+    sys->cpu->ACC = POS(9999999u); sys->cpu->ACC_HI = 0; sys->cpu->PSR |= PSR_OV;
     cpu_set_acs(sys, 1);
     mem_write32_phys(sys, CELL, POS(9999999u));
-    sys->cpu.PC = CODE; mem_write32_phys(sys, CODE, MEMW(OP_DMYD, N));
+    sys->cpu->PC = CODE; mem_write32_phys(sys, CODE, MEMW(OP_DMYD, N));
     cpu_step(sys);
     check_eq(cpu_get_acs(sys), 2,
              "DMYD doubles ACS -- 9.37 says 'ACS being doubled in the course of "
              "the operation', so the result is a 64-bit accumulator");
-    check_eq((uint64_t)sys->cpu.ACC << 32 | sys->cpu.ACC_HI,
+    check_eq((uint64_t)sys->cpu->ACC << 32 | sys->cpu->ACC_HI,
              tbcd64(99999980000001u, 0xC),
              "DMYD: 9999999 . 9999999 is 99999980000001, a 14-digit product that "
              "would NOT fit at ACS = 32 -- this is the whole reason for the "
              "instruction");
-    check_eq(sys->cpu.PSR & PSR_OV, 0u,
+    check_eq(sys->cpu->PSR & PSR_OV, 0u,
              "and OV is cleared, not set: the doubled width is what absorbs the "
              "growth, so this is not an overflow");
 
-    sys->cpu.ACC = NEG(7); sys->cpu.ACC_HI = 0; cpu_set_acs(sys, 1);
+    sys->cpu->ACC = NEG(7); sys->cpu->ACC_HI = 0; cpu_set_acs(sys, 1);
     mem_write32_phys(sys, CELL, POS(6));
-    sys->cpu.PC = CODE; mem_write32_phys(sys, CODE, MEMW(OP_DMYD, N));
+    sys->cpu->PC = CODE; mem_write32_phys(sys, CODE, MEMW(OP_DMYD, N));
     cpu_step(sys);
-    check_eq((uint64_t)sys->cpu.ACC << 32 | sys->cpu.ACC_HI, tbcd64(42, 0xD),
+    check_eq((uint64_t)sys->cpu->ACC << 32 | sys->cpu->ACC_HI, tbcd64(42, 0xD),
              "DMYD: -7 . 6 is -42, carried across both words with a #D sign");
 
     /* ---- DMDV 9.40: the decimal counterpart of IMDV ----
      * Quotient to ACC, remainder STACKED with SF incremented, OV cleared, and the
      * same four-code sign-pair CC over (remainder, divisor) that Fig 49 gives for
      * the integer remainder divide. */
-    sys->cpu.ACC = POS(100); sys->cpu.ACC_HI = 0; sys->cpu.TOS = 0;
-    cpu_set_acs(sys, 1); sys->cpu.SF = 0x00003000; sys->cpu.cc = 0x33;
+    sys->cpu->ACC = POS(100); sys->cpu->ACC_HI = 0; sys->cpu->TOS = 0;
+    cpu_set_acs(sys, 1); sys->cpu->SF = 0x00003000; sys->cpu->cc = 0x33;
     STEP(OP_DMDV, POS(7));
-    check_eq(sys->cpu.ACC, POS(14), "DMDV leaves the QUOTIENT in ACC: 100 / 7");
+    check_eq(sys->cpu->ACC, POS(14), "DMDV leaves the QUOTIENT in ACC: 100 / 7");
     check_eq(TOSV(sys), POS(2), "and the REMAINDER in TOS: 2");
-    check_eq(sys->cpu.SF, 0x3004,
+    check_eq(sys->cpu->SF, 0x3004,
              "stacking the remainder advances SF by ACS -- 9.40 says the "
              "remainder 'is stacked, causing SF to be incremented'");
-    check_eq(sys->cpu.cc, 0u, "CC = 0: remainder > 0 with divisor > 0");
+    check_eq(sys->cpu->cc, 0u, "CC = 0: remainder > 0 with divisor > 0");
 
     /* The remainder takes the DIVIDEND's sign, which is what makes the PL/1 Mod
      * rule work and is a different rule from the divisor's. */
-    sys->cpu.ACC = NEG(100); sys->cpu.TOS = 0; cpu_set_acs(sys, 1);
-    sys->cpu.SF = 0x00003000; sys->cpu.cc = 0x33;
+    sys->cpu->ACC = NEG(100); sys->cpu->TOS = 0; cpu_set_acs(sys, 1);
+    sys->cpu->SF = 0x00003000; sys->cpu->cc = 0x33;
     STEP(OP_DMDV, POS(7));
     check_eq(TOSV(sys), NEG(2),
              "DMDV: -100 / 7 leaves a remainder of -2 -- 9.40 requires 'the same "
              "sign as the dividend', and the code is 2 for remainder < 0 with "
              "divisor > 0");
-    check_eq(sys->cpu.cc, 2u, "CC = 2");
+    check_eq(sys->cpu->cc, 2u, "CC = 2");
 
-    sys->cpu.ACC = POS(100); sys->cpu.TOS = 0; cpu_set_acs(sys, 1);
-    sys->cpu.SF = 0x00003000; sys->cpu.cc = 0x33;
+    sys->cpu->ACC = POS(100); sys->cpu->TOS = 0; cpu_set_acs(sys, 1);
+    sys->cpu->SF = 0x00003000; sys->cpu->cc = 0x33;
     STEP(OP_DMDV, NEG(7));
-    check_eq(sys->cpu.ACC, NEG(14), "DMDV: 100 / -7 is -14");
+    check_eq(sys->cpu->ACC, NEG(14), "DMDV: 100 / -7 is -14");
     check_eq(TOSV(sys), POS(2),
              "with a POSITIVE remainder of 2 -- the dividend was positive");
-    check_eq(sys->cpu.cc, 1u, "CC = 1: remainder > 0 with divisor < 0");
+    check_eq(sys->cpu->cc, 1u, "CC = 1: remainder > 0 with divisor < 0");
 
     /* An exact division leaves a zero remainder, and the table says a zero
      * remainder reports 0 whatever the divisor's sign. */
-    sys->cpu.ACC = POS(100); sys->cpu.TOS = 0xEEEEEEEE; cpu_set_acs(sys, 1);
-    sys->cpu.SF = 0x00003000; sys->cpu.cc = 0x33;
+    sys->cpu->ACC = POS(100); sys->cpu->TOS = 0xEEEEEEEE; cpu_set_acs(sys, 1);
+    sys->cpu->SF = 0x00003000; sys->cpu->cc = 0x33;
     STEP(OP_DMDV, NEG(5));
-    check_eq(sys->cpu.ACC, NEG(20), "DMDV: 100 / -5 is -20");
+    check_eq(sys->cpu->ACC, NEG(20), "DMDV: 100 / -5 is -20");
     check_eq(TOSV(sys), POS(0), "with a zero remainder in TOS");
-    check_eq(sys->cpu.cc, 0u,
+    check_eq(sys->cpu->cc, 0u,
              "and CC = 0 -- the zero-remainder case reports 0 even with a negative "
              "divisor, which is why it cannot be folded into the sign-pair "
              "encoding arithmetically");
 
     /* A zero divisor: quotient, remainder and CC are all undefined, and OV is
      * still cleared. */
-    sys->cpu.ACC = POS(100); mem_write32_phys(sys, sys->cpu.SF, 0xEEEEEEEEu); sys->cpu.PSR |= PSR_OV;
+    sys->cpu->ACC = POS(100); mem_write32_phys(sys, sys->cpu->SF, 0xEEEEEEEEu); sys->cpu->PSR |= PSR_OV;
     cpu_set_acs(sys, 1);
     STEP(OP_DMDV, POS(0));
-    check_eq(sys->cpu.PSR & PSR_OV, 0u,
+    check_eq(sys->cpu->PSR & PSR_OV, 0u,
              "DMDV by zero CLEARS OV -- 9.40 says so explicitly even while calling "
              "the other three results undefined");
-    check_eq(mem_read32_phys(sys, sys->cpu.SF), 0xEEEEEEEEu,
+    check_eq(mem_read32_phys(sys, sys->cpu->SF), 0xEEEEEEEEu,
              "and the remainder is left alone rather than stacked, since 9.40 "
              "calls it undefined");
 
@@ -6076,7 +6076,7 @@ static void test_compress_and_expand_acc(void)
     /* k = k' = k" = 0: the literal operand form 11.1 asks for. */
     #define BW(code, n) ((((uint32_t)(code) >> 1) << 25 | (3u << 23)) \
                          | ((uint32_t)(n) & 0x3FFFFu))
-    #define BRIDGE(op, n) do { sys->cpu.PC = CODE;                              \
+    #define BRIDGE(op, n) do { sys->cpu->PC = CODE;                              \
                                mem_write32_phys(sys, CODE, BW(op, n));           \
                                cpu_step(sys); } while (0)
 
@@ -6093,32 +6093,32 @@ static void test_compress_and_expand_acc(void)
      * "00 | 6 bits" annotation produces. */
     const uint32_t bad32 = 0x01u | (0x25u << 8) | (0x3Fu << 16) | (0x07u << 24);
 
-    sys->cpu.ACC = u32; sys->cpu.ACC_HI = 0;
+    sys->cpu->ACC = u32; sys->cpu->ACC_HI = 0;
     BRIDGE(OP_COMA, 0);
-    check_eq(sys->cpu.ACC, p32,
+    check_eq(sys->cpu->ACC, p32,
              "COMA at ACS = 32 moves the four characters from bits 2-7, 10-15, "
              "18-23, 26-31 into 8-13, 14-19, 20-25, 26-31");
-    check(sys->cpu.ACC != bad32,
+    check(sys->cpu->ACC != bad32,
           "SANITY: COMA must NOT read the unpacked form as whole bytes "
           "(characters at 0-5, 8-13, 16-21, 24-29)");
 
     /* Bits 0-7 are GENERATED as zeros, whatever was there. */
-    sys->cpu.ACC = 0xFFFFFFFFu;
+    sys->cpu->ACC = 0xFFFFFFFFu;
     BRIDGE(OP_COMA, 0);
-    check_eq(sys->cpu.ACC & 0xFFu, 0u,
+    check_eq(sys->cpu->ACC & 0xFFu, 0u,
              "COMA generates zeros in bits 0-7 at ACS = 32, ignoring the old "
              "contents of bits 0 and 1");
-    check_eq(sys->cpu.ACC, 0xFFFFFF00u,
+    check_eq(sys->cpu->ACC, 0xFFFFFF00u,
              "so four #3F characters end up contiguous in bits 8-31 and byte 0 "
              "is zero");
 
     /* Bits 0-1 of every byte are IGNORED, not just byte 0's. */
-    sys->cpu.ACC = u32;
+    sys->cpu->ACC = u32;
     BRIDGE(OP_COMA, 0);
-    check_eq(sys->cpu.ACC, p32, "COMA baseline for the ignored-bits pair");
-    sys->cpu.ACC = u32 | 0x03030303u;      /* bits 0-1 of all four bytes set */
+    check_eq(sys->cpu->ACC, p32, "COMA baseline for the ignored-bits pair");
+    sys->cpu->ACC = u32 | 0x03030303u;      /* bits 0-1 of all four bytes set */
     BRIDGE(OP_COMA, 0);
-    check_eq(sys->cpu.ACC, p32,
+    check_eq(sys->cpu->ACC, p32,
              "COMA ignores bits 0,1 / 8,9 / 16,17 / 24,25 -- the two-bit gap "
              "in every byte, not only the first");
 
@@ -6129,59 +6129,59 @@ static void test_compress_and_expand_acc(void)
     uint64_t p64 = 0;
     for (unsigned i = 0; i < 8; i++) p64 |= (uint64_t)((i * 7u + 1u) & 0x3Fu) << (6u * i + 16u);
 
-    sys->cpu.ACC = (uint32_t)(u64 >> 32); sys->cpu.ACC_HI = (uint32_t)u64;
+    sys->cpu->ACC = (uint32_t)(u64 >> 32); sys->cpu->ACC_HI = (uint32_t)u64;
     BRIDGE(OP_COMA, 0);
-    check_eq((uint64_t)sys->cpu.ACC << 32 | sys->cpu.ACC_HI, p64,
+    check_eq((uint64_t)sys->cpu->ACC << 32 | sys->cpu->ACC_HI, p64,
              "COMA at ACS = 64 packs eight characters into bits 16-63");
-    check_eq(((uint64_t)sys->cpu.ACC << 32 | sys->cpu.ACC_HI) & 0xFFFFu, 0u,
+    check_eq(((uint64_t)sys->cpu->ACC << 32 | sys->cpu->ACC_HI) & 0xFFFFu, 0u,
              "SANITY: at ACS = 64 the packed run starts at bit 16, so BITS 0-15 "
              "are zeroed -- the offset is a quarter of the width, not a byte");
 
-    sys->cpu.ACC = 0xFFFFFFFFu; sys->cpu.ACC_HI = 0xFFFFFFFFu;
+    sys->cpu->ACC = 0xFFFFFFFFu; sys->cpu->ACC_HI = 0xFFFFFFFFu;
     BRIDGE(OP_COMA, 0);
-    check_eq(((uint64_t)sys->cpu.ACC << 32 | sys->cpu.ACC_HI) >> 16, 0xFFFFFFFFFFFFull,
+    check_eq(((uint64_t)sys->cpu->ACC << 32 | sys->cpu->ACC_HI) >> 16, 0xFFFFFFFFFFFFull,
              "COMA at ACS = 64 with every bit set yields eight #3F characters and "
              "two zero bytes");
 
     /* ---- EXPA, packed -> unpacked, both widths ---- */
     cpu_set_acs(sys, 1);
-    sys->cpu.ACC = p32; sys->cpu.ACC_HI = 0;
+    sys->cpu->ACC = p32; sys->cpu->ACC_HI = 0;
     BRIDGE(OP_EXPA, 0);
-    check_eq(sys->cpu.ACC, u32,
+    check_eq(sys->cpu->ACC, u32,
              "EXPA at ACS = 32 puts the four characters back at 2-7, 10-15, "
              "18-23, 26-31");
     cpu_set_acs(sys, 2);
-    sys->cpu.ACC = (uint32_t)(p64 >> 32); sys->cpu.ACC_HI = (uint32_t)p64;
+    sys->cpu->ACC = (uint32_t)(p64 >> 32); sys->cpu->ACC_HI = (uint32_t)p64;
     BRIDGE(OP_EXPA, 0);
-    check_eq((uint64_t)sys->cpu.ACC << 32 | sys->cpu.ACC_HI, u64,
+    check_eq((uint64_t)sys->cpu->ACC << 32 | sys->cpu->ACC_HI, u64,
              "EXPA at ACS = 64 expands eight characters from bits 16-63 back to "
              "bits 2-63");
 
     /* EXPA generates zeros in bits 0, 1, 8, 9, ... */
     cpu_set_acs(sys, 1);
-    sys->cpu.ACC = 0xFFFFFFFFu; sys->cpu.ACC_HI = 0;
+    sys->cpu->ACC = 0xFFFFFFFFu; sys->cpu->ACC_HI = 0;
     BRIDGE(OP_EXPA, 0);
-    check_eq(sys->cpu.ACC, 0xFCFCFCFCu,
+    check_eq(sys->cpu->ACC, 0xFCFCFCFCu,
              "EXPA generates zeros in bits 0,1 / 8,9 / 16,17 / 24,25: with "
              "every bit set beforehand the result is 00-3F in each byte, so the "
              "skipped bits are CLEARED rather than left set");
-    check_eq(sys->cpu.ACC & 0xC0C0C0C0u, 0xC0C0C0C0u,
+    check_eq(sys->cpu->ACC & 0xC0C0C0C0u, 0xC0C0C0C0u,
              "SANITY: bits 6-7 of every byte are the TOP two bits of a character "
              "and stay set -- EXPA must not be a whole-byte shift right by two, "
              "which would give 3F 3F 3F 3F instead");
 
     /* ---- the pair really are inverses, once the two-bit gaps are zero ---- */
     cpu_set_acs(sys, 1);
-    sys->cpu.ACC = u32;
+    sys->cpu->ACC = u32;
     BRIDGE(OP_COMA, 0);
     BRIDGE(OP_EXPA, 0);
-    check_eq(sys->cpu.ACC, u32, "EXPA(COMA(x)) == x at ACS = 32 for an x already "
+    check_eq(sys->cpu->ACC, u32, "EXPA(COMA(x)) == x at ACS = 32 for an x already "
              "in the two-bit-per-byte gap-free layout");
     cpu_set_acs(sys, 2);
-    sys->cpu.ACC = (uint32_t)u64; sys->cpu.ACC_HI = (uint32_t)(u64 >> 32);
+    sys->cpu->ACC = (uint32_t)u64; sys->cpu->ACC_HI = (uint32_t)(u64 >> 32);
     BRIDGE(OP_COMA, 0);
     BRIDGE(OP_EXPA, 0);
-    check_eq((uint64_t)sys->cpu.ACC_HI << 32 | sys->cpu.ACC, u64,
+    check_eq((uint64_t)sys->cpu->ACC_HI << 32 | sys->cpu->ACC, u64,
              "EXPA(COMA(x)) == x at ACS = 64");
     /* And the independent packers in this file agree with the handler, which is
      * what stops the hand-written expectations above from being a second copy of
@@ -6197,35 +6197,35 @@ static void test_compress_and_expand_acc(void)
 
     /* ---- OV cleared, ACS unchanged, CC untouched ---- */
     cpu_set_acs(sys, 1);
-    sys->cpu.PSR |= PSR_OV; sys->cpu.cc = 0x5A;
-    sys->cpu.ACC = u32;
+    sys->cpu->PSR |= PSR_OV; sys->cpu->cc = 0x5A;
+    sys->cpu->ACC = u32;
     BRIDGE(OP_COMA, 0);
-    check_eq((sys->cpu.PSR & PSR_OV) != 0, 0u, "COMA clears OV -- 11.1 says so");
-    check_eq(sys->cpu.cc, 0x5Au, "COMA leaves CC alone -- the sheet states no CC");
+    check_eq((sys->cpu->PSR & PSR_OV) != 0, 0u, "COMA clears OV -- 11.1 says so");
+    check_eq(sys->cpu->cc, 0x5Au, "COMA leaves CC alone -- the sheet states no CC");
     check_eq(cpu_get_acs(sys), 1u, "COMA leaves ACS at 32 -- 'ACS is unchanged'");
 
-    sys->cpu.PSR |= PSR_OV;
+    sys->cpu->PSR |= PSR_OV;
     BRIDGE(OP_EXPA, 0);
-    check_eq((sys->cpu.PSR & PSR_OV) != 0, 0u, "EXPA clears OV too");
+    check_eq((sys->cpu->PSR & PSR_OV) != 0, 0u, "EXPA clears OV too");
 
     /* ---- 11.1 "require ACS = 32 or 64"; 12.9/13.8 makes 128 a program error ---- */
     for (unsigned bad = 0; bad <= 3u; bad += 3u) {
         cpu_set_acs(sys, (uint8_t)bad);
-        sys->cpu.ACC = u32; sys->cpu.ACC_HI = 0;
-        uint32_t d0 = sys->cpu.trap_depth;
+        sys->cpu->ACC = u32; sys->cpu->ACC_HI = 0;
+        uint32_t d0 = sys->cpu->trap_depth;
         BRIDGE(OP_COMA, 0);
-        check(sys->cpu.trap_depth == d0 + 1u,
+        check(sys->cpu->trap_depth == d0 + 1u,
               "COMA with an accumulator width of neither 32 nor 64 takes the "
               "program trap (12.9/13.8)");
-        check_eq(sys->cpu.ACC, u32,
+        check_eq(sys->cpu->ACC, u32,
                  "and the refused COMA leaves the accumulator alone rather than "
                  "half-converting it");
-        sys->cpu.ACC = p32;
-        d0 = sys->cpu.trap_depth;
+        sys->cpu->ACC = p32;
+        d0 = sys->cpu->trap_depth;
         BRIDGE(OP_EXPA, 0);
-        check(sys->cpu.trap_depth == d0 + 1u,
+        check(sys->cpu->trap_depth == d0 + 1u,
               "EXPA with an unusable accumulator width takes the program trap");
-        check_eq(sys->cpu.ACC, p32, "and the refused EXPA leaves ACC alone");
+        check_eq(sys->cpu->ACC, p32, "and the refused EXPA leaves ACC alone");
     }
     #undef BW
     #undef BRIDGE
@@ -6263,68 +6263,68 @@ static void test_lct_and_stct(void)
                          | (0u << 21) | (2u << 18) | ((((uint32_t)(n) & 0x3FFFFu))>>2))
     #define LITW(op, n) ((((uint32_t)(op) >> 1) << 25) | (3u << 23) \
                          | (0u << 21) | (0u << 18) | ((uint32_t)(n) & 0x3FFFFu))
-    #define RUN(word) do { sys->cpu.PC = CODE;                     \
+    #define RUN(word) do { sys->cpu->PC = CODE;                     \
                            mem_write32_phys(sys, CODE, (word));   \
                            cpu_step(sys); } while (0)
 
     /* ---- LCT reads the cell, not the displacement ---- */
-    sys->cpu.LNB = BASE;
-    sys->cpu.CTB = BASE;
+    sys->cpu->LNB = BASE;
+    sys->cpu->CTB = BASE;
     mem_write32_phys(sys, CELL, 0x0BADF00Du);
-    sys->cpu.cc = 0x2B;
+    sys->cpu->cc = 0x2B;
     RUN(CTBW(OP_LCT, 4));
-    check_eq(sys->cpu.CTB, 0x0BADF00Cu,
+    check_eq(sys->cpu->CTB, 0x0BADF00Cu,
              "LCT loads bits 0-29 of the OPERAND -- the cell at (CTB+4) -- and "
              "not N, which is 4");
-    check(sys->cpu.CTB != 4u,
+    check(sys->cpu->CTB != 4u,
           "SANITY: the cell's contents (0x0BADF00D) and the displacement (4) are "
           "different on purpose, so the old CTB = operand would show up here");
-    check_eq(sys->cpu.cc, 0x2Bu, "LCT leaves CC unaltered -- 11.4 says so");
+    check_eq(sys->cpu->cc, 0x2Bu, "LCT leaves CC unaltered -- 11.4 says so");
 
     /* Bits 30, 31 are ignored.  CTB is the operand form's base AND the
      * destination, so it has to be put back before the second read. */
-    sys->cpu.CTB = BASE;
+    sys->cpu->CTB = BASE;
     mem_write32_phys(sys, CELL, 0xFFFFFFFFu);
     RUN(CTBW(OP_LCT, 4));
-    check_eq(sys->cpu.CTB, 0xFFFFFFFCu,
+    check_eq(sys->cpu->CTB, 0xFFFFFFFCu,
              "LCT ignores bits 30 and 31 of the operand (the two LEAST significant) -- the cell holds "
              "all ones and CTB keeps bits 0-29");
-    check(sys->cpu.CTB != 0xFFFFFFFFu,
+    check(sys->cpu->CTB != 0xFFFFFFFFu,
           "SANITY: bits 30-31 really are dropped rather than the whole word "
           "being refused");
 
     /* The literal form loads the signed N, which is what a literal means. */
     RUN(LITW(OP_LCT, 0x21));
-    check_eq(sys->cpu.CTB, 0x20u, "LCT with a literal operand loads N (low two bits ignored)");
+    check_eq(sys->cpu->CTB, 0x20u, "LCT with a literal operand loads N (low two bits ignored)");
 
     /* ---- STCT stores CTB, not four times CTB ---- */
-    sys->cpu.LNB = BASE;
-    sys->cpu.CTB = 0x00012344u;
+    sys->cpu->LNB = BASE;
+    sys->cpu->CTB = 0x00012344u;
     mem_write32_phys(sys, CELL, 0xDEADBEEFu);
-    sys->cpu.cc = 0x11;
+    sys->cpu->cc = 0x11;
     RUN(LNBW(OP_STCT, 4));
     check_eq(mem_read32_phys(sys, CELL), 0x00012344u,
              "STCT stores the contents of CTB into (LNB+N)");
     check(mem_read32_phys(sys, CELL) != 0x00048D14u,
           "SANITY: 11.4's 'two zero bits on the right' is the HIGH end in this "
           "document's bit order, so the stored value is CTB and not CTB << 2");
-    check_eq(sys->cpu.cc, 0x11u, "STCT leaves CC unaltered");
+    check_eq(sys->cpu->cc, 0x11u, "STCT leaves CC unaltered");
 
     /* Bits 30-31 of the stored item are the two generated zero bits. */
-    sys->cpu.CTB = 0xFFFFFFFFu;
+    sys->cpu->CTB = 0xFFFFFFFFu;
     RUN(LNBW(OP_STCT, 4));
     check_eq(mem_read32_phys(sys, CELL), 0xFFFFFFFCu,
              "STCT stores CTB with bits 30-31 (the low two) zero, which is the same 'expand to "
              "a 32-bit byte address' the sheet describes");
 
     /* ---- "Literal operand (see 12.8/12.1)" is a program error ---- */
-    sys->cpu.CTB = 0x00012345u;
-    uint32_t d0 = sys->cpu.trap_depth;
+    sys->cpu->CTB = 0x00012345u;
+    uint32_t d0 = sys->cpu->trap_depth;
     RUN(LITW(OP_STCT, 0x40));
-    check(sys->cpu.trap_depth == d0 + 1u,
+    check(sys->cpu->trap_depth == d0 + 1u,
           "STCT with a literal operand takes the program trap -- 11.4 lists it "
           "second, and this is the fifth store to gain the check");
-    check_eq(sys->cpu.CTB, 0x00012345u,
+    check_eq(sys->cpu->CTB, 0x00012345u,
              "and the trapped STCT leaves CTB alone");
     #undef CTBW
     #undef LNBW
@@ -6375,19 +6375,19 @@ static void test_test_clr_and_set(void)
                       | (0u << 21) | (6u << 18))
     #define TLIT(op, n) ((((uint32_t)(op) >> 1) << 25) | (3u << 23) \
                          | (0u << 21) | (0u << 18) | ((uint32_t)(n) & 0x3FFFFu))
-    #define STEP(w) do { sys->cpu.PC = CODE; mem_write32_phys(sys, CODE, (w)); \
+    #define STEP(w) do { sys->cpu->PC = CODE; mem_write32_phys(sys, CODE, (w)); \
                          cpu_step(sys); } while (0)
     #define TESTV(v, want, what) do {                                    \
-            sys->cpu.ACC = 0x12345678u; sys->cpu.cc = 0xFF;               \
+            sys->cpu->ACC = 0x12345678u; sys->cpu->cc = 0xFF;               \
             mem_write32_phys(sys, CELL, (v));                             \
             STEP(TW(OP_TEST, 4));                                         \
-            check_eq(sys->cpu.cc, (want), (what));                        \
-            check_eq((sys->cpu.PSR >> PSR_CC_SHIFT) & PSR_CC_MASK, (want),\
+            check_eq(sys->cpu->cc, (want), (what));                        \
+            check_eq((sys->cpu->PSR >> PSR_CC_SHIFT) & PSR_CC_MASK, (want),\
                      "and the PSR's own CC field agrees -- they are one value " \
                      "stored twice");                                      \
         } while (0)
 
-    sys->cpu.LNB = BASE;
+    sys->cpu->LNB = BASE;
 
     /* ---- TEST ---- */
     /* The operand values run 0, 1, 1, 3, 2, 2, 1 on purpose.  cpu_set_cc used to
@@ -6411,71 +6411,71 @@ static void test_test_clr_and_set(void)
           "being made on bit 31 alone");
 
     /* ACC and OV are unaltered. */
-    sys->cpu.ACC = 0xA5A5A5A5u; sys->cpu.PSR |= PSR_OV; sys->cpu.cc = 0xFF;
+    sys->cpu->ACC = 0xA5A5A5A5u; sys->cpu->PSR |= PSR_OV; sys->cpu->cc = 0xFF;
     mem_write32_phys(sys, CELL, 0);
     STEP(TW(OP_TEST, 4));
-    check_eq(sys->cpu.ACC, 0xA5A5A5A5u, "TEST leaves the ACC unaltered -- 11.5");
-    check_eq((sys->cpu.PSR & PSR_OV) != 0, 1u,
+    check_eq(sys->cpu->ACC, 0xA5A5A5A5u, "TEST leaves the ACC unaltered -- 11.5");
+    check_eq((sys->cpu->PSR & PSR_OV) != 0, 1u,
              "TEST leaves OV unaltered too, so it must NOT clear it");
-    check_eq(sys->cpu.cc, 0u, "and TEST did set CC");
+    check_eq(sys->cpu->cc, 0u, "and TEST did set CC");
 
     /* The literal form is a signed N, as elsewhere.  N's sign bit is bit 17, so
      * 0x12345 is +74565 and 0x3FFFF would be -1 -- the mask is 18 bits wide and
      * "all ones" is not a large positive literal. */
-    sys->cpu.cc = 0xFF;
+    sys->cpu->cc = 0xFF;
     STEP(TLIT(OP_TEST, 0x12345));
-    check_eq(sys->cpu.cc, 1u, "TEST with a literal operand compares the signed N");
-    sys->cpu.cc = 0xFF;
+    check_eq(sys->cpu->cc, 1u, "TEST with a literal operand compares the signed N");
+    sys->cpu->cc = 0xFF;
     STEP(TLIT(OP_TEST, 0));                   /* N = 0 */
-    check_eq(sys->cpu.cc, 0u, "TEST with a zero literal gives CC = 0");
-    sys->cpu.cc = 0xFF;
+    check_eq(sys->cpu->cc, 0u, "TEST with a zero literal gives CC = 0");
+    sys->cpu->cc = 0xFF;
     STEP(TLIT(OP_TEST, 0x3FFFF));             /* all 18 bits set == -1 */
-    check_eq(sys->cpu.cc, 3u,
+    check_eq(sys->cpu->cc, 3u,
              "SANITY: the literal N is sign-extended from 18 bits, so the all-ones "
              "literal is -1 and not a large positive number");
 
     /* ---- CLR and SET ---- */
     mem_write32_phys(sys, CELL, 0xFFFFFFFFu);
-    sys->cpu.ACC = 0x5A5A5A5Au; sys->cpu.cc = 0x1; sys->cpu.PSR = 0;
+    sys->cpu->ACC = 0x5A5A5A5Au; sys->cpu->cc = 0x1; sys->cpu->PSR = 0;
     STEP(TW(OP_CLR, 4));
     check_eq(mem_read32_phys(sys, CELL), 0u,
              "CLR stores all zeros to the operand location (11.6)");
-    check_eq(sys->cpu.ACC, 0x5A5A5A5Au, "CLR leaves the real ACC alone -- the "
+    check_eq(sys->cpu->ACC, 0x5A5A5A5Au, "CLR leaves the real ACC alone -- the "
              "'pseudo accumulator' is the stored value, not ACC");
-    check_eq(sys->cpu.cc, 1u, "CLR leaves CC unaltered");
+    check_eq(sys->cpu->cc, 1u, "CLR leaves CC unaltered");
 
     mem_write32_phys(sys, CELL, 0u);
     STEP(TW(OP_SET, 4));
     check_eq(mem_read32_phys(sys, CELL), 0xFFFFFFFFu,
              "SET stores all ones to the operand location (11.6)");
-    check_eq(sys->cpu.ACC, 0x5A5A5A5Au, "SET leaves the real ACC alone as well");
+    check_eq(sys->cpu->ACC, 0x5A5A5A5Au, "SET leaves the real ACC alone as well");
 
     /* "Literal operand" is 11.6's second listed program error. */
-    uint32_t d0 = sys->cpu.trap_depth;
+    uint32_t d0 = sys->cpu->trap_depth;
     STEP(TLIT(OP_CLR, 0x40));
-    check(sys->cpu.trap_depth == d0 + 1u,
+    check(sys->cpu->trap_depth == d0 + 1u,
           "CLR with a literal operand takes the program trap (12.8/12.1)");
-    d0 = sys->cpu.trap_depth;
+    d0 = sys->cpu->trap_depth;
     STEP(TLIT(OP_SET, 0x40));
-    check(sys->cpu.trap_depth == d0 + 1u,
+    check(sys->cpu->trap_depth == d0 + 1u,
           "SET with a literal operand takes the program trap as well");
-    sys->cpu.trap_depth = 0; sys->cpu.halted = false;
+    sys->cpu->trap_depth = 0; sys->cpu->halted = false;
 
     /* The k" = 6 frame rule applies to EVERY store, and these two were the last
      * handlers in the file still missing it: they store a 32-bit word through
      * TOS and left SF where it was, so the stack pointer and the data disagreed
      * about where the top is. */
-    sys->cpu.SF = CELL;                /* a store through .T takes the free slot at SF */
-    uint32_t sf0 = sys->cpu.SF;
+    sys->cpu->SF = CELL;                /* a store through .T takes the free slot at SF */
+    uint32_t sf0 = sys->cpu->SF;
     STEP(TOSW(OP_CLR));
     check_eq(mem_read32_phys(sys, CELL), 0u, "CLR through TOS still clears the cell");
-    check_eq(sys->cpu.SF, sf0 + 4u,
+    check_eq(sys->cpu->SF, sf0 + 4u,
              "and pushes the frame by one word -- ceil(32 / 32) -- because the "
              "k\" = 6 rule is for store-TYPE instructions, not for ST");
-    sys->cpu.SF = CELL; sf0 = sys->cpu.SF;
+    sys->cpu->SF = CELL; sf0 = sys->cpu->SF;
     STEP(TOSW(OP_SET));
     check_eq(mem_read32_phys(sys, CELL), 0xFFFFFFFFu, "SET through TOS still sets it");
-    check_eq(sys->cpu.SF, sf0 + 4u, "and pushes the frame as well");
+    check_eq(sys->cpu->SF, sf0 + 4u, "and pushes the frame as well");
     #undef TW
     #undef TOSW
     #undef TLIT
@@ -6537,11 +6537,11 @@ static void test_inct_and_tdec(void)
      * emulator's trap frame is pushed through the local-name stack, so LNB and SF
      * advance once per trap, and without this the (LNB+N) cases after that loop
      * would address a different cell and quietly check the wrong memory. */
-    #define STEP(w) do { sys->cpu.LNB = BASE; sys->cpu.PC = CODE;          \
+    #define STEP(w) do { sys->cpu->LNB = BASE; sys->cpu->PC = CODE;          \
                          mem_write32_phys(sys, CODE, (w));                 \
                          cpu_step(sys); } while (0)
-    #define CCFIELD ((sys->cpu.PSR >> PSR_CC_SHIFT) & PSR_CC_MASK)
-    sys->cpu.LNB = BASE;
+    #define CCFIELD ((sys->cpu->PSR >> PSR_CC_SHIFT) & PSR_CC_MASK)
+    sys->cpu->LNB = BASE;
 
     /* ---- the table above ---- */
     const struct { uint32_t start, inct_cc, tdec_cc; } cases[] = {
@@ -6552,20 +6552,20 @@ static void test_inct_and_tdec(void)
     };
     for (unsigned i = 0; i < sizeof cases / sizeof cases[0]; i++) {
         mem_write32_phys(sys, CELL, cases[i].start);
-        sys->cpu.cc = 0xFF;
+        sys->cpu->cc = 0xFF;
         STEP(LNBW(OP_INCT, 4));
         check_eq(mem_read32_phys(sys, CELL), cases[i].start + 1u,
                  "INCT adds one to the operand in store, wrapping");
-        check_eq(sys->cpu.cc, cases[i].inct_cc,
+        check_eq(sys->cpu->cc, cases[i].inct_cc,
                  "INCT sets CC from the value AFTER the addition");
         check_eq(CCFIELD, cases[i].inct_cc, "and the PSR's CC field agrees");
 
         mem_write32_phys(sys, CELL, cases[i].start);
-        sys->cpu.cc = 0xFF;
+        sys->cpu->cc = 0xFF;
         STEP(LNBW(OP_TDEC, 4));
         check_eq(mem_read32_phys(sys, CELL), cases[i].start - 1u,
                  "TDEC subtracts one from the operand in store, wrapping");
-        check_eq(sys->cpu.cc, cases[i].tdec_cc,
+        check_eq(sys->cpu->cc, cases[i].tdec_cc,
                  "TDEC sets CC from the ORIGINAL value, before the subtraction");
         check_eq(CCFIELD, cases[i].tdec_cc, "and the PSR's CC field agrees");
 
@@ -6575,17 +6575,17 @@ static void test_inct_and_tdec(void)
     }
 
     /* OV unaltered and the original operand left in ACC (11.2, dev/ocr/pg-059), including at the wrapping boundary. */
-    sys->cpu.ACC = 0x0F0F0F0Fu; sys->cpu.PSR |= PSR_OV; sys->cpu.cc = 0xFF;
+    sys->cpu->ACC = 0x0F0F0F0Fu; sys->cpu->PSR |= PSR_OV; sys->cpu->cc = 0xFF;
     mem_write32_phys(sys, CELL, 0x7FFFFFFFu);
     STEP(LNBW(OP_INCT, 4));
     check_eq(mem_read32_phys(sys, CELL), 0x80000000u,
              "INCT at 0x7FFFFFFF wraps to 0x80000000 -- 'overflow is ignored'");
-    check_eq((sys->cpu.PSR & PSR_OV) != 0, 1u,
+    check_eq((sys->cpu->PSR & PSR_OV) != 0, 1u,
              "INCT leaves OV unaltered, so the wrap must not set it");
-    check_eq(sys->cpu.ACC, 0x7FFFFFFFu, "INCT leaves the original value of the operand in ACC");
+    check_eq(sys->cpu->ACC, 0x7FFFFFFFu, "INCT leaves the original value of the operand in ACC");
     mem_write32_phys(sys, CELL, 0x80000000u);
     STEP(LNBW(OP_TDEC, 4));
-    check_eq((sys->cpu.PSR & PSR_OV) != 0, 1u, "TDEC leaves OV unaltered too");
+    check_eq((sys->cpu->PSR & PSR_OV) != 0, 1u, "TDEC leaves OV unaltered too");
 
     /* ---- the operand forms 11.2 names as incorrect ---- */
     /* Literal is k" = 0 k' = 0; IS is k" = 0 k' = 2; TOS is k" = 6; B is k" = 7;
@@ -6597,30 +6597,30 @@ static void test_inct_and_tdec(void)
     for (unsigned i = 0; i < sizeof bad / sizeof bad[0]; i++) {
         char what[96];
         mem_write32_phys(sys, CELL, 0x12345678u);
-        sys->cpu.cc = 0xFF;
-        uint32_t d0 = sys->cpu.trap_depth;
+        sys->cpu->cc = 0xFF;
+        uint32_t d0 = sys->cpu->trap_depth;
         STEP(IW(OP_INCT, bad[i].kp, bad[i].kk, 4));
         snprintf(what, sizeof what, "INCT takes the program trap on the %s form",
                  bad[i].form);
-        check(sys->cpu.trap_depth == d0 + 1u, what);
+        check(sys->cpu->trap_depth == d0 + 1u, what);
         check_eq(mem_read32_phys(sys, CELL), 0x12345678u,
                  "and leaves the operand unchanged -- it is not incremented "
                  "before the form is objected to");
-        d0 = sys->cpu.trap_depth;
+        d0 = sys->cpu->trap_depth;
         STEP(IW(OP_TDEC, bad[i].kp, bad[i].kk, 4));
-        check(sys->cpu.trap_depth == d0 + 1u, "TDEC refuses the same forms");
+        check(sys->cpu->trap_depth == d0 + 1u, "TDEC refuses the same forms");
         /* Ten unserviced traps in a row would trip the emulator's own recursion
          * guard (CPU_MAX_TRAP_DEPTH = 8) and halt the processor, which is
          * correct behaviour and would silently swallow every case after it.  Each
          * trap frame is written to the system stack by the handler, so the clean
          * way to take ten of them is a fresh stack frame per case. */
-        sys->cpu.trap_depth = 0;
-        sys->cpu.halted = false;
+        sys->cpu->trap_depth = 0;
+        sys->cpu->halted = false;
     }
 
     /* A permitted form still works, so the bans are not "reject everything". */
     mem_write32_phys(sys, CELL, 5);
-    sys->cpu.trap_depth = 0;
+    sys->cpu->trap_depth = 0;
     STEP(LNBW(OP_INCT, 4));
     check_eq(mem_read32_phys(sys, CELL), 6u,
              "(LNB+N) is permitted and still increments -- 11.2 forbids five "
@@ -6641,25 +6641,25 @@ static void test_inct_and_tdec(void)
     mem_write32_phys(sys, PTR, DESC5);           /* descriptor TYPE word */
     mem_write32_phys(sys, PTR + 4, CELL);        /* descriptor ADDRESS word */
     mem_write32_phys(sys, CELL, 0x22);
-    sys->cpu.DR = ED(5u << 2);                     /* type 0, size 32 bits */
-    sys->cpu.trap_depth = 0; sys->cpu.cc = 0xFF;
+    sys->cpu->DR = ED(5u << 2);                     /* type 0, size 32 bits */
+    sys->cpu->trap_depth = 0; sys->cpu->cc = 0xFF;
     STEP(IW(OP_INCT, 2, 2, 8));                  /* ((LNB+8)) -> ADDR_LNB_INDIRECT */
     check_eq(mem_read32_phys(sys, CELL), 0x23u,
              "an indirect form with a type 0 / size code 5 descriptor and a NON-ZERO "
              "bound is permitted and does the increment");
-    sys->cpu.trap_depth = 0; sys->cpu.halted = false;
+    sys->cpu->trap_depth = 0; sys->cpu->halted = false;
 
     /* an indirect access leaves the descriptor it used in DR, so the bad one goes in store */
     mem_write32_phys(sys, PTR, (1u << 30) | (5u << 27) | 8u);   /* type 1, size 32 */
-    d0 = sys->cpu.trap_depth;
+    d0 = sys->cpu->trap_depth;
     STEP(IW(OP_INCT, 2, 2, 8));
-    check(sys->cpu.trap_depth == d0 + 1u,
+    check(sys->cpu->trap_depth == d0 + 1u,
           "restriction (c): a TYPE 1 descriptor is refused where a vector "
           "descriptor is required");
     mem_write32_phys(sys, PTR, (4u << 27) | 8u);                /* type 0, size 16 bits */
-    d0 = sys->cpu.trap_depth;
+    d0 = sys->cpu->trap_depth;
     STEP(IW(OP_INCT, 2, 2, 8));
-    check(sys->cpu.trap_depth == d0 + 1u,
+    check(sys->cpu->trap_depth == d0 + 1u,
           "restriction (c): a type 0 descriptor whose size code is 16 bits and "
           "not 32 is refused too");
     #undef IW
@@ -6705,14 +6705,14 @@ static void test_inct_and_tdec(void)
  * CC differs.
  */
 /* cpu_set_cc() is static to src/cpu.c, and it is the ONE place in the emulator
- * allowed to write sys->cpu.cc -- so a test that wants to set the condition code
+ * allowed to write sys->cpu->cc -- so a test that wants to set the condition code
  * has to make the same agreement with the PSR field by hand.  If these two ever
  * disagree again the witnesses below would be measuring a CC the hardware cannot
  * have. */
 static void set_cc(system_t *sys, unsigned cc)
 {
-    sys->cpu.cc = (uint8_t)(cc & 3u);
-    sys->cpu.PSR = (sys->cpu.PSR & ~((uint32_t)PSR_CC_MASK << PSR_CC_SHIFT))
+    sys->cpu->cc = (uint8_t)(cc & 3u);
+    sys->cpu->PSR = (sys->cpu->PSR & ~((uint32_t)PSR_CC_MASK << PSR_CC_SHIFT))
                   | ((uint32_t)(cc & 3u) << PSR_CC_SHIFT);
 }
 
@@ -6724,15 +6724,15 @@ static void test_cpsr_and_sig(void)
                                | ((uint32_t)(kp) << 21) | ((uint32_t)(kk) << 18) \
                                | nscale((uint32_t)(kk),((uint32_t)(n) & 0x3FFFFu)))
     #define LNBW(op, n) IW(op, 0, 2, n)
-    #define STEP(w) do { sys->cpu.LNB = BASE; sys->cpu.PC = CODE;          \
+    #define STEP(w) do { sys->cpu->LNB = BASE; sys->cpu->PC = CODE;          \
                          mem_write32_phys(sys, CODE, (w));                 \
                          cpu_step(sys); } while (0)
-    #define CCFIELD ((sys->cpu.PSR >> PSR_CC_SHIFT) & PSR_CC_MASK)
-    sys->cpu.LNB = BASE;
+    #define CCFIELD ((sys->cpu->PSR >> PSR_CC_SHIFT) & PSR_CC_MASK)
+    sys->cpu->LNB = BASE;
 
     /* ---- CPSR ---- */
     cpu_set_acs(sys, 2);                              /* ACS = 2 -> 10 */
-    sys->cpu.PSR |= (0xA5u << PSR_PM_SHIFT);          /* PM = 0xA5          */
+    sys->cpu->PSR |= (0xA5u << PSR_PM_SHIFT);          /* PM = 0xA5          */
     set_cc(sys, 3);
     /* Junk in the two field groups CPSR GENERATES rather than copies, which is the
      * whole point of 5.11 -- "storing PSR itself would leak whatever occupies" them.
@@ -6743,8 +6743,8 @@ static void test_cpsr_and_sig(void)
      * operand's zero half -- and the PSR's own reserved field for the second.  An
      * earlier version of this junk used C bits 0-15, which overwrote PM and CC. */
     cpu_set_acr(sys, 0xA);                 /* C bits 20-23 */
-    sys->cpu.PSR |= PSR_OV | PSR_EMULATE | PSR_D;   /* C bits 17, 16, 19 */
-    sys->cpu.PSR |= (0x9u << 4);            /* the reserved field, C bits 4-7 */
+    sys->cpu->PSR |= PSR_OV | PSR_EMULATE | PSR_D;   /* C bits 17, 16, 19 */
+    sys->cpu->PSR |= (0x9u << 4);            /* the reserved field, C bits 4-7 */
     mem_write32_phys(sys, CELL, 0xFFFFFFFFu);
     STEP(LNBW(OP_CPSR, 4));
     /* The operand shares the PSR's field positions -- which is what makes the
@@ -6770,7 +6770,7 @@ static void test_cpsr_and_sig(void)
              "Read the other way it would be 0xE, which would set bit 27 and "
              "defeat 5.11's own note that MPSR leaves ACS alone 'unless bit 27 is "
              "made 1'");
-    check_eq(sys->cpu.cc, 3u, "CPSR leaves CC unaltered -- 5.11 says so");
+    check_eq(sys->cpu->cc, 3u, "CPSR leaves CC unaltered -- 5.11 says so");
 
     /* ACS = 1 is the other size, and must land in the same two bits. */
     cpu_set_acs(sys, 1);
@@ -6781,18 +6781,18 @@ static void test_cpsr_and_sig(void)
              "CPSR puts ACS = 1 (01) in the operand's ACS field");
 
     /* "Literal operand (see 12.8/12.1)" is the second listed program error. */
-    uint32_t d0 = sys->cpu.trap_depth;
+    uint32_t d0 = sys->cpu->trap_depth;
     mem_write32_phys(sys, CELL, 0xAAAAAAAAu);
     STEP(IW(OP_CPSR, 0, 0, 4));
-    check(sys->cpu.trap_depth == d0 + 1u,
+    check(sys->cpu->trap_depth == d0 + 1u,
           "CPSR with a literal operand takes the program trap");
     check_eq(mem_read32_phys(sys, CELL), 0xAAAAAAAAu,
              "and stores nothing");
 
     /* ---- SIG ---- */
-    sys->cpu.DR = 0x00000000u; sys->cpu.DR_HI = 0x00002000u;
+    sys->cpu->DR = 0x00000000u; sys->cpu->DR_HI = 0x00002000u;
     mem_write32_phys(sys, CELL, 0xAAAAAAAAu); mem_write32_phys(sys, CELL + 4, 0xBBBBBBBBu);
-    sys->cpu.cc = 0; set_cc(sys, 0);
+    sys->cpu->cc = 0; set_cc(sys, 0);
     STEP(LNBW(OP_SIG, 4));
     check_eq(mem_read32_phys(sys, CELL), 0x58000001u,
              "SIG with CC = 0 stores bits 0-1 = 01, bits 2-7 = 011000 and length 1 "
@@ -6800,7 +6800,7 @@ static void test_cpsr_and_sig(void)
     check_eq(mem_read32_phys(sys, CELL + 4), 0x00001FFFu,
              "the second word is DR's address MINUS ONE (Fig 42: 'DR Address - "
              "1'), not DR's address and not the operand's own address");
-    check_eq(sys->cpu.cc, 1u, "and CC becomes 1");
+    check_eq(sys->cpu->cc, 1u, "and CC becomes 1");
 
     /* 0x158 is a field layout, not a magic number: check it field by field. */
     uint32_t sig0 = mem_read32_phys(sys, CELL);
@@ -6815,58 +6815,58 @@ static void test_cpsr_and_sig(void)
     for (unsigned cc = 1; cc <= 3u; cc++) {
         mem_write32_phys(sys, CELL, 0xAAAAAAAAu);
         mem_write32_phys(sys, CELL + 4, 0xBBBBBBBBu);
-        sys->cpu.cc = (uint8_t)cc; set_cc(sys, (uint8_t)cc);
+        sys->cpu->cc = (uint8_t)cc; set_cc(sys, (uint8_t)cc);
         STEP(LNBW(OP_SIG, 4));
         check_eq(mem_read32_phys(sys, CELL), 0xAAAAAAAAu,
                  "SIG with CC != 0 stores NOTHING (8.10: 'no action is "
                  "performed')");
         check_eq(mem_read32_phys(sys, CELL + 4), 0xBBBBBBBBu,
                  "neither word of the operand is touched");
-        check_eq(sys->cpu.cc, cc, "and CC keeps the value it had");
+        check_eq(sys->cpu->cc, cc, "and CC keeps the value it had");
     }
 
     /* A program error is detected before anything is stored, so CC must not
      * become 1 either -- the instruction never ran. */
-    sys->cpu.cc = 0; set_cc(sys, 0);
+    sys->cpu->cc = 0; set_cc(sys, 0);
     mem_write32_phys(sys, CELL, 0xAAAAAAAAu);
-    d0 = sys->cpu.trap_depth;
+    d0 = sys->cpu->trap_depth;
     STEP(IW(OP_SIG, 0, 0, 4));                        /* literal */
-    check(sys->cpu.trap_depth == d0 + 1u,
+    check(sys->cpu->trap_depth == d0 + 1u,
           "SIG with a literal operand takes the program trap (12.8/12.1)");
     check_eq(mem_read32_phys(sys, CELL), 0xAAAAAAAAu, "and stores nothing");
-    check_eq(sys->cpu.cc, 0u,
+    check_eq(sys->cpu->cc, 0u,
              "and does NOT set CC to 1 -- the program error is detected before "
              "the instruction executes, so the 'descriptor stored' half of CC = 1 "
              "is not earned");
-    sys->cpu.trap_depth = 0; sys->cpu.halted = false;
+    sys->cpu->trap_depth = 0; sys->cpu->halted = false;
 
     mem_write32_phys(sys, CELL, 0xAAAAAAAAu);
-    d0 = sys->cpu.trap_depth;
+    d0 = sys->cpu->trap_depth;
     STEP(IW(OP_SIG, 2, 2, 4));                        /* ((LNB+N)) */
-    check(sys->cpu.trap_depth == d0 + 1u,
+    check(sys->cpu->trap_depth == d0 + 1u,
           "SIG with an INDIRECT operand form takes the program trap: 8.10 says "
           "'Indirect address forms are not permitted' (12.8/12.2)");
     check_eq(mem_read32_phys(sys, CELL), 0xAAAAAAAAu,
              "and the indirect form stores nothing -- it would have stored the "
              "descriptor where the descriptor points");
-    check_eq(sys->cpu.cc, 0u, "and again CC is untouched");
-    sys->cpu.trap_depth = 0; sys->cpu.halted = false;
+    check_eq(sys->cpu->cc, 0u, "and again CC is untouched");
+    sys->cpu->trap_depth = 0; sys->cpu->halted = false;
 
     /* The address field wraps rather than faulting. */
-    sys->cpu.DR_HI = 0;
-    sys->cpu.cc = 0; set_cc(sys, 0);
+    sys->cpu->DR_HI = 0;
+    sys->cpu->cc = 0; set_cc(sys, 0);
     STEP(LNBW(OP_SIG, 4));
     check_eq(mem_read32_phys(sys, CELL + 4), 0xFFFFFFFFu,
              "DR address 0 gives 0xFFFFFFFF -- SIG subtracts one and does not "
              "test for underflow");
 
     /* A 64-bit operand through the top-of-stack row pushes TWO words. */
-    sys->cpu.LNB = BASE;
-    sys->cpu.SF = CELL;                /* the operand is the free slot at SF */
-    uint32_t sf0 = sys->cpu.SF;
-    sys->cpu.cc = 0; set_cc(sys, 0);
+    sys->cpu->LNB = BASE;
+    sys->cpu->SF = CELL;                /* the operand is the free slot at SF */
+    uint32_t sf0 = sys->cpu->SF;
+    sys->cpu->cc = 0; set_cc(sys, 0);
     STEP(IW(OP_SIG, 0, 6, 0));                        /* TOS */
-    check_eq(sys->cpu.SF, sf0 + 8u,
+    check_eq(sys->cpu->SF, sf0 + 8u,
              "SIG's 64-bit operand advances SF by two words through the k\" = 6 "
              "row -- ceil(64 / 32) -- not one");
     #undef IW
@@ -6920,124 +6920,124 @@ static void test_modd_and_the_secondary_bridge(void)
                            | nscale((uint32_t)(kk),((uint32_t)(n) & 0x3FFFFu)))
     /* A secondary instruction is 32-bit when bit 23 is set (cpu_insn_is32). */
     #define SW(op) ((((uint32_t)(op) >> 1) << 25) | (1u << 23))
-    #define RUN(w) do { sys->cpu.LNB = BASE; sys->cpu.PC = CODE;        \
+    #define RUN(w) do { sys->cpu->LNB = BASE; sys->cpu->PC = CODE;        \
                         mem_write32_phys(sys, CODE, (w));               \
                         cpu_step(sys); } while (0)
-    #define MODD(dr, hi, mod) do { sys->cpu.DR = ED(dr); sys->cpu.DR_HI = (hi); \
+    #define MODD(dr, hi, mod) do { sys->cpu->DR = ED(dr); sys->cpu->DR_HI = (hi); \
                                    mem_write32_phys(sys, CELL, (mod));          \
                                    RUN(PW(OP_MODD, 2, 4)); } while (0)
 
     /* ---- type 0, 32-bit items: the modifier is scaled by 4 ---- */
     const uint32_t T0_32 = 0x14u;          /* 0x6400 | 0x14 -> bound 100 */
     MODD(T0_32 | (100u << 8), 0x00002000u, 3);
-    check_eq(sys->cpu.DR_HI, 0x0000200Cu,
+    check_eq(sys->cpu->DR_HI, 0x0000200Cu,
              "MODD scales a type 0 / 32-bit modifier by 2 places up before adding "
              "it to the address field (section 2.1's USC rule)");
-    check_eq((sys->cpu.DR & 0xFFFFFFu), 97u, "and subtracts the UNSCALED 3 from the bound");
-    check_eq(sys->cpu.DR >> 24, ED(T0_32) >> 24,
+    check_eq((sys->cpu->DR & 0xFFFFFFu), 97u, "and subtracts the UNSCALED 3 from the bound");
+    check_eq(sys->cpu->DR >> 24, ED(T0_32) >> 24,
              "bits 0-7 of DR are unaltered -- 8.8 says so, and they are where the "
              "type and the flags live");
 
     /* USC set: no scaling.  Same modifier, same descriptor except bit 6. */
     MODD(T0_32 | (1u << 6) | (100u << 8), 0x00002000u, 3);
-    check_eq(sys->cpu.DR_HI, 0x00002003u,
+    check_eq(sys->cpu->DR_HI, 0x00002003u,
              "SANITY: with USC SET the same modifier is NOT scaled -- 2.1 says "
              "the scaling applies 'unless this bit is a 1'");
 
     /* Size code 0, a 1-bit item: 3 places DOWN. */
     MODD(0x00u | (100u << 8), 0x00002000u, 24);
-    check_eq(sys->cpu.DR_HI, 0x00002003u,
+    check_eq(sys->cpu->DR_HI, 0x00002003u,
              "a type 0 / 1-bit modifier is shifted 3 places down: 24 becomes 3, "
              "and note (a) explains the discarded low 3 bits as the bit number");
-    check_eq((sys->cpu.DR & 0xFFFFFFu), 76u,
+    check_eq((sys->cpu->DR & 0xFFFFFFu), 76u,
              "and the bound still takes the UNSCALED 24 -- the bound is checked in "
              "items, before scaling");
 
     /* ---- type 1: a string descriptor does not scale (section 2.2) ---- */
     MODD(0x02u | (100u << 8), 0x00002000u, 5);
-    check_eq(sys->cpu.DR_HI, 0x00002005u,
+    check_eq(sys->cpu->DR_HI, 0x00002005u,
              "a type 1 string descriptor's modifier is NOT scaled -- 2.2 says "
              "'Modifications are not scaled or checked'");
 
     /* ---- type 2: size code 6, so 3 places up ---- */
     MODD(0x0Du | (100u << 8), 0x00002000u, 4);
-    check_eq(sys->cpu.DR_HI, 0x00002020u,
+    check_eq(sys->cpu->DR_HI, 0x00002020u,
              "a type 2 descriptor has size code 6 (64 bits), so the modifier is "
              "scaled by 3 places up: 4 becomes 32");
 
     /* ---- type 3 subtypes 32 and 33: multiplied by 2 (section 2.4) ---- */
     MODD(0x07u | (100u << 8), 0x00002000u, 10);
-    check_eq(sys->cpu.DR_HI, 0x00002014u,
+    check_eq(sys->cpu->DR_HI, 0x00002014u,
              "a type 3 subtype 32 CODE descriptor's modifier is multiplied by 2: "
              "10 becomes 20");
     /* subtype 33 differs from 32 in one bit, so it exercises the subtype field. */
     MODD(0x87u | (100u << 8), 0x00002000u, 10);
-    check_eq(sys->cpu.DR_HI, 0x00002014u, "subtype 33 scales the same way");
+    check_eq(sys->cpu->DR_HI, 0x00002014u, "subtype 33 scales the same way");
 
     /* ---- note (b): the 24-bit bound field ---- */
     MODD(T0_32 | (5u << 8), 0x00002000u, 10);
-    check_eq((sys->cpu.DR & 0xFFFFFFu), 0xFFFFFBu,
+    check_eq((sys->cpu->DR & 0xFFFFFFu), 0xFFFFFBu,
              "a modifier at least as large as the bound leaves the 24-bit "
              "difference: 5 - 10 is 0xFFFFFFFB, whose low 24 bits are 0xFFFFFB -- "
              "which is exactly what note (b) describes");
     MODD(T0_32 | (100u << 8), 0x00002000u, 100);
-    check_eq((sys->cpu.DR & 0xFFFFFFu), 0u, "and equal operands leave a bound of 0");
+    check_eq((sys->cpu->DR & 0xFFFFFFu), 0u, "and equal operands leave a bound of 0");
 
     /* ---- carry out of the address field is ignored ---- */
     MODD(T0_32 | (100u << 8), 0xFFFFFFF0u, 3);
-    check_eq(sys->cpu.DR_HI, 0xFFFFFFFCu,
+    check_eq(sys->cpu->DR_HI, 0xFFFFFFFCu,
              "the address addition wraps: 'carry out of the address field is "
              "ignored', so DR_HI + 12 from 0xFFFFFFF0 is 0xFFFFFFFC");
 
     /* ---- program errors ---- */
     /* type 0 with an invalid size code: 1 and 2 are the 2-bit and 4-bit sizes. */
-    uint32_t d0 = sys->cpu.trap_depth;
+    uint32_t d0 = sys->cpu->trap_depth;
     MODD(0x10u | (100u << 8), 0x00002000u, 3);            /* size code 1 */
-    check(sys->cpu.trap_depth == d0 + 1u,
+    check(sys->cpu->trap_depth == d0 + 1u,
           "MODD on a type 0 descriptor with size code 1 takes the program error "
           "8.8 names ('type 0 with an invalid code')");
-    check_eq(sys->cpu.DR, ED(0x10u | (100u << 8)), "and DR is unchanged");
-    sys->cpu.trap_depth = 0; sys->cpu.halted = false;
-    d0 = sys->cpu.trap_depth;
+    check_eq(sys->cpu->DR, ED(0x10u | (100u << 8)), "and DR is unchanged");
+    sys->cpu->trap_depth = 0; sys->cpu->halted = false;
+    d0 = sys->cpu->trap_depth;
     MODD(0x08u | (100u << 8), 0x00002000u, 3);            /* size code 2 */
-    check(sys->cpu.trap_depth == d0 + 1u, "and so does size code 2");
-    sys->cpu.trap_depth = 0; sys->cpu.halted = false;
+    check(sys->cpu->trap_depth == d0 + 1u, "and so does size code 2");
+    sys->cpu->trap_depth = 0; sys->cpu->halted = false;
 
     /* subtype 35, System Call. */
-    d0 = sys->cpu.trap_depth;
+    d0 = sys->cpu->trap_depth;
     MODD(0xC7u | (100u << 8), 0x00002000u, 3);
-    check(sys->cpu.trap_depth == d0 + 1u,
+    check(sys->cpu->trap_depth == d0 + 1u,
           "MODD on a System Call descriptor (type 3 subtype 35) is the second "
           "program error 8.8 names");
-    sys->cpu.trap_depth = 0; sys->cpu.halted = false;
+    sys->cpu->trap_depth = 0; sys->cpu->halted = false;
 
     /* An undefined subtype. */
-    d0 = sys->cpu.trap_depth;
+    d0 = sys->cpu->trap_depth;
     MODD(0x8Bu | (100u << 8), 0x00002000u, 3);
-    check(sys->cpu.trap_depth == d0 + 1u,
+    check(sys->cpu->trap_depth == d0 + 1u,
           "and a type 3 with an undefined subtype is the third");
-    sys->cpu.trap_depth = 0; sys->cpu.halted = false;
+    sys->cpu->trap_depth = 0; sys->cpu->halted = false;
 
     /* Indirect forms are not permitted. */
-    d0 = sys->cpu.trap_depth;
-    sys->cpu.DR = T0_32 | (100u << 8); sys->cpu.DR_HI = 0x00002000u;
+    d0 = sys->cpu->trap_depth;
+    sys->cpu->DR = T0_32 | (100u << 8); sys->cpu->DR_HI = 0x00002000u;
     mem_write32_phys(sys, CELL, 3);
     RUN(PI(OP_MODD, 2, 4));            /* ((LNB+4)) */
-    check(sys->cpu.trap_depth == d0 + 1u,
+    check(sys->cpu->trap_depth == d0 + 1u,
           "MODD with an INDIRECT operand form takes the program error: 8.8 says "
           "'Indirect address forms are not permitted'");
-    sys->cpu.trap_depth = 0; sys->cpu.halted = false;
+    sys->cpu->trap_depth = 0; sys->cpu->halted = false;
 
     /* An escape descriptor: reported, no effect, and NOT a trap -- 8.8's three
      * program errors do not include it, because escape is a different mechanism. */
-    sys->cpu.DR = ED(0xA7u | (100u << 8)); sys->cpu.DR_HI = 0x00002000u;
-    d0 = sys->cpu.trap_depth;
+    sys->cpu->DR = ED(0xA7u | (100u << 8)); sys->cpu->DR_HI = 0x00002000u;
+    d0 = sys->cpu->trap_depth;
     mem_write32_phys(sys, CELL, 3);
     RUN(PW(OP_MODD, 2, 4));
-    check_eq(sys->cpu.DR, ED(0xA7u | (100u << 8)),
+    check_eq(sys->cpu->DR, ED(0xA7u | (100u << 8)),
              "MODD on an ESCAPE descriptor (subtype 37) leaves DR alone");
-    check_eq(sys->cpu.DR_HI, 0x00002000u, "and the address field alone");
-    check_eq(sys->cpu.trap_depth, d0,
+    check_eq(sys->cpu->DR_HI, 0x00002000u, "and the address field alone");
+    check_eq(sys->cpu->trap_depth, d0,
              "and does NOT take a trap: 8.8 lists three program errors and escape "
              "is not among them");
 
@@ -7064,21 +7064,21 @@ static void test_modd_and_the_secondary_bridge(void)
         for (unsigned acs = 1; acs <= 2u; acs++) {
             for (unsigned w = 0; w < 2u; w++) {
                 cpu_set_acs(sys, (uint8_t)acs);
-                sys->cpu.ACC = u32;
-                sys->cpu.ACC_HI = (acs == 2) ? 0x5A5A5A5Au : 0u;
-                uint32_t d0 = sys->cpu.trap_depth;
+                sys->cpu->ACC = u32;
+                sys->cpu->ACC_HI = (acs == 2) ? 0x5A5A5A5Au : 0u;
+                uint32_t d0 = sys->cpu->trap_depth;
                 RUN(SW(w ? OP_EXP : OP_COM));
-                check(sys->cpu.trap_depth == d0 + 1u,
+                check(sys->cpu->trap_depth == d0 + 1u,
                       w ? "EXP 96 takes the program error: PSD Issue 5/1 deleted "
                          "it, so Order Code 12's 'Instruction function is illegal or "
                          "unassigned' applies"
                        : "and COM B6 does too");
-                check_eq(sys->cpu.ACC, u32,
+                check_eq(sys->cpu->ACC, u32,
                          "the deleted instruction leaves ACC unconverted -- the "
                          "delegation this used to do would have compressed it here");
-                check_eq(sys->cpu.ACC_HI, (acs == 2) ? 0x5A5A5A5Au : 0u,
+                check_eq(sys->cpu->ACC_HI, (acs == 2) ? 0x5A5A5A5Au : 0u,
                          "and ACC_HI is untouched at ACS = 64 as well");
-                sys->cpu.trap_depth = 0; sys->cpu.halted = false;
+                sys->cpu->trap_depth = 0; sys->cpu->halted = false;
             }
         }
     }
@@ -7143,7 +7143,7 @@ static void test_store_to_store_family(void)
     #define HDR1(op, m, l) ((((uint32_t)(op) >> 1) << 25) | (1u << 24) \
                               | (1u << 23) | (((uint32_t)(m) & 0xFFu) << 8) \
                               | ((uint32_t)(l) & 0xFFu))   /* h = 1: L = DR's */
-    #define RUN(w) do { sys->cpu.PC = CODE; mem_write32_phys(sys, CODE, (w)); \
+    #define RUN(w) do { sys->cpu->PC = CODE; mem_write32_phys(sys, CODE, (w)); \
                         cpu_step(sys); } while (0)
     /* A type 0 / size code 3 descriptor with `len` in its bound field. */
     #define D3(len) ED(0x18u | ((uint32_t)(len) << 8))
@@ -7152,10 +7152,10 @@ static void test_store_to_store_family(void)
                               | ((uint32_t)(addr) << 16))
     #define RESET(len) do {                                                 \
             cpu_set_acs(sys, 2);                                            \
-            sys->cpu.DR = D3(len); sys->cpu.DR_HI = DST;                     \
-            sys->cpu.ACC = 0; sys->cpu.ACC_HI = SRC;                         \
-            sys->cpu.B = 0; sys->cpu.cc = 0;                                 \
-            sys->cpu.trap_depth = 0; sys->cpu.halted = false;                \
+            sys->cpu->DR = D3(len); sys->cpu->DR_HI = DST;                     \
+            sys->cpu->ACC = 0; sys->cpu->ACC_HI = SRC;                         \
+            sys->cpu->B = 0; sys->cpu->cc = 0;                                 \
+            sys->cpu->trap_depth = 0; sys->cpu->halted = false;                \
         } while (0)
     uint32_t d0;
 
@@ -7197,43 +7197,43 @@ static void test_store_to_store_family(void)
     for (unsigned i = 0; i < 4; i++) mem_write8_phys(sys, DST + i, 0x00u);
     /* 0x14 = type 0, size code 5, i.e. 32-bit items -- legal for a vector
      * descriptor, but not the size code 10.2 demands of a store-to-store DR. */
-    sys->cpu.DR = ED(0x14u | (8u << 8));
-    d0 = sys->cpu.trap_depth;
+    sys->cpu->DR = ED(0x14u | (8u << 8));
+    d0 = sys->cpu->trap_depth;
     RUN(W32(OP_MVL, 3, 0x00u, 0xFFu));
-    check(sys->cpu.trap_depth == d0 + 1u,
+    check(sys->cpu->trap_depth == d0 + 1u,
           "10.2 check 1 refuses a type 0 descriptor whose size code is not 3 -- 0x14 "
           "is a perfectly good 32-bit vector descriptor and still the wrong one "
           "here");
     check_eq(mem_read8_phys(sys, DST + 0), 0x00u, "and the string is unchanged");
-    sys->cpu.trap_depth = 0; sys->cpu.halted = false;
+    sys->cpu->trap_depth = 0; sys->cpu->halted = false;
     /* 0x0C = type 3 (11 at bits 0-1), an undefined subtype. */
-    sys->cpu.DR = ED(0x0Cu | (8u << 8));
-    d0 = sys->cpu.trap_depth;
+    sys->cpu->DR = ED(0x0Cu | (8u << 8));
+    d0 = sys->cpu->trap_depth;
     RUN(W32(OP_MVL, 3, 0x00u, 0xFFu));
-    check(sys->cpu.trap_depth == d0 + 1u,
+    check(sys->cpu->trap_depth == d0 + 1u,
           "and a type 3 descriptor that is NOT an escape descriptor, which is the "
           "other half of check 1");
-    sys->cpu.trap_depth = 0; sys->cpu.halted = false;
+    sys->cpu->trap_depth = 0; sys->cpu->halted = false;
     /* A TYPE 1 string descriptor IS allowed -- fig 15's canonical row, 0x1A. */
-    sys->cpu.DR = ED(0x1Au | (8u << 8));
-    d0 = sys->cpu.trap_depth;
+    sys->cpu->DR = ED(0x1Au | (8u << 8));
+    d0 = sys->cpu->trap_depth;
     RUN(W32(OP_MVL, 3, 0x00u, 0xFFu));
-    check_eq(sys->cpu.trap_depth, d0, "a type 1 descriptor with size code 3 is fine");
+    check_eq(sys->cpu->trap_depth, d0, "a type 1 descriptor with size code 3 is fine");
     check_eq(mem_read8_phys(sys, DST + 0), 0xFFu, "and the instruction ran");
 
     /* ==================================================================
      * 10.2 check 2: "When L = n + 1 (literal), L < (length field of DR)."
      * ================================================================== */
     RESET(4);
-    d0 = sys->cpu.trap_depth;
+    d0 = sys->cpu->trap_depth;
     RUN(W32(OP_MVL, 4, 0x00u, 0xFFu));        /* L = 5, DR's length is 4 */
-    check(sys->cpu.trap_depth == d0 + 1u,
+    check(sys->cpu->trap_depth == d0 + 1u,
           "10.2 check 2: L = 5 exceeds DR's length field of 4, so MVL takes the "
           "program error (L = 4 is allowed: imp8004's record copies move exactly the bound)");
-    sys->cpu.trap_depth = 0; sys->cpu.halted = false;
+    sys->cpu->trap_depth = 0; sys->cpu->halted = false;
     RESET(5);
     RUN(W32(OP_MVL, 3, 0x00u, 0xFFu));
-    check_eq(sys->cpu.trap_depth, 0u, "and L = 4 against a length of 5 is fine");
+    check_eq(sys->cpu->trap_depth, 0u, "and L = 4 against a length of 5 is fine");
 
     /* h = 1 takes L from DR and is not subject to check 2. */
     RESET(3);
@@ -7256,8 +7256,8 @@ static void test_store_to_store_family(void)
         mem_write8_phys(sys, DST + i, 0x00u);
     }
     /* The (ACC) string is a descriptor: length at ACC bits 8-31, address in ACC_HI. */
-    sys->cpu.ACC    = D3(6);
-    sys->cpu.ACC_HI = SRC;
+    sys->cpu->ACC    = D3(6);
+    sys->cpu->ACC_HI = SRC;
     RUN(W32(OP_MV, 5, 0x00u, 0x00u));
     check_eq(mem_read8_phys(sys, DST + 0), 0xA0u, "MV copies the first source byte");
     check_eq(mem_read8_phys(sys, DST + 5), 0xA5u, "and the last of L = 6");
@@ -7266,8 +7266,8 @@ static void test_store_to_store_family(void)
     RESET(8);
     for (unsigned i = 0; i < 2; i++) mem_write8_phys(sys, SRC + i, 0x33u);
     for (unsigned i = 0; i < 5; i++) mem_write8_phys(sys, DST + i, 0x00u);
-    sys->cpu.ACC    = D3(2);
-    sys->cpu.ACC_HI = SRC;
+    sys->cpu->ACC    = D3(2);
+    sys->cpu->ACC_HI = SRC;
     RUN(W32(OP_MV, 4, 0x00u, 0xEEu));
     check_eq(mem_read8_phys(sys, DST + 1), 0x33u, "the two real source bytes");
     check_eq(mem_read8_phys(sys, DST + 2), 0xEEu, "then the FILLER, 10.3");
@@ -7277,8 +7277,8 @@ static void test_store_to_store_family(void)
     RESET(8);
     for (unsigned i = 0; i < 2; i++) mem_write8_phys(sys, SRC + i, 0xFFu);
     for (unsigned i = 0; i < 2; i++) mem_write8_phys(sys, DST + i, 0x00u);
-    sys->cpu.ACC    = D3(2);
-    sys->cpu.ACC_HI = SRC;
+    sys->cpu->ACC    = D3(2);
+    sys->cpu->ACC_HI = SRC;
     RUN(W32(OP_MV, 1, 0xF0u, 0x00u));
     check_eq(mem_read8_phys(sys, DST + 0), 0x0Fu,
              "MV with mask 0xF0 alters only the low nibble");
@@ -7289,10 +7289,10 @@ static void test_store_to_store_family(void)
      * only after being read. */
     RESET(16);
     for (unsigned i = 0; i < 6; i++) mem_write8_phys(sys, SRC + i, (uint8_t)(0x10u + i));
-    sys->cpu.DR     = D3(16);
-    sys->cpu.DR_HI  = SRC + 2;                /* destination inside the source */
-    sys->cpu.ACC    = D3(6);
-    sys->cpu.ACC_HI = SRC;
+    sys->cpu->DR     = D3(16);
+    sys->cpu->DR_HI  = SRC + 2;                /* destination inside the source */
+    sys->cpu->ACC    = D3(6);
+    sys->cpu->ACC_HI = SRC;
     RUN(W32(OP_MV, 5, 0x00u, 0x00u));
     check_eq(mem_read8_phys(sys, SRC + 0), 0x10u, "left overlap: source[0] is kept");
     check_eq(mem_read8_phys(sys, SRC + 2), 0x10u,
@@ -7308,28 +7308,28 @@ static void test_store_to_store_family(void)
     const uint8_t seqq[] = { 0x11u, 0x11u, 0x11u, 0x22u, 0x22u };
     for (unsigned i = 0; i < 5; i++) mem_write8_phys(sys, DST + i, seqq[i]);
     RESET(8);
-    sys->cpu.cc = 0xFF;
+    sys->cpu->cc = 0xFF;
     RUN(W32(OP_SWEQ, 4, 0x00u, 0x11u));        /* equal until index 3 */
-    check_eq(sys->cpu.cc, 2u, "SWEQ stops at the first unequal byte, CC = 2 for >");
-    check_eq(sys->cpu.DR_HI, DST + 3,
+    check_eq(sys->cpu->cc, 2u, "SWEQ stops at the first unequal byte, CC = 2 for >");
+    check_eq(sys->cpu->DR_HI, DST + 3,
              "and DR finishes POINTING AT it -- 10.6 says so explicitly");
     for (unsigned i = 0; i < 5; i++) mem_write8_phys(sys, DST + i, 0x11u);
     RESET(8);
-    sys->cpu.cc = 0xFF;
+    sys->cpu->cc = 0xFF;
     RUN(W32(OP_SWEQ, 4, 0x00u, 0x11u));        /* every byte equal */
-    check_eq(sys->cpu.cc, 0u,
+    check_eq(sys->cpu->cc, 0u,
              "SWEQ that reaches the end of the string without finding inequality "
              "sets CC = 0");
-    check_eq(sys->cpu.DR_HI, DST + 5,
+    check_eq(sys->cpu->DR_HI, DST + 5,
              "and DR has moved PAST the 5 bytes scanned -- 'DR is updated after each byte is compared'; "
              "CHOPSUPE's string resolution steps over a matched character with a one-byte SWEQ and "
              "spins on it if DR does not advance");
-    check_eq(sys->cpu.DR & 0x00FFFFFFu, 3u, "and the descriptor's length has shrunk by the 5 bytes (8 - 5)");
+    check_eq(sys->cpu->DR & 0x00FFFFFFu, 3u, "and the descriptor's length has shrunk by the 5 bytes (8 - 5)");
     for (unsigned i = 0; i < 5; i++) mem_write8_phys(sys, DST + i, seqq[i]);
     RESET(8);
-    sys->cpu.cc = 0xFF;
+    sys->cpu->cc = 0xFF;
     RUN(W32(OP_SWEQ, 4, 0x00u, 0x33u));
-    check_eq(sys->cpu.cc, 3u, "SWEQ with a byte LESS than the reference gives CC = 3");
+    check_eq(sys->cpu->cc, 3u, "SWEQ with a byte LESS than the reference gives CC = 3");
 
     /* The mask hides bits -- 10.6: "Only those bits ... which correspond to 0's in
      * the mask byte, are compared", and the reference is masked too.  0x5A and
@@ -7339,16 +7339,16 @@ static void test_store_to_store_family(void)
      * of them alone would pass an implementation that compared nothing at all. */
     for (unsigned i = 0; i < 4; i++) mem_write8_phys(sys, DST + i, 0x5Au);
     RESET(8);
-    sys->cpu.cc = 0xFF;
+    sys->cpu->cc = 0xFF;
     RUN(W32(OP_SWEQ, 3, 0x0Fu, 0x5Fu));
-    check_eq(sys->cpu.cc, 0u,
+    check_eq(sys->cpu->cc, 0u,
              "SWEQ under mask 0x0F compares only the high nibble, where 0x5A and "
              "0x5F agree, so no inequality is found");
     for (unsigned i = 0; i < 4; i++) mem_write8_phys(sys, DST + i, 0x5Au);
     RESET(8);
-    sys->cpu.cc = 0xFF;
+    sys->cpu->cc = 0xFF;
     RUN(W32(OP_SWEQ, 3, 0xF0u, 0x5Fu));
-    check_eq(sys->cpu.cc, 3u,
+    check_eq(sys->cpu->cc, 3u,
              "SANITY: under mask 0xF0 the low nibble is compared, 0xA against 0x5, "
              "and the difference is found -- so the previous case is a mask that "
              "works rather than one that compares nothing");
@@ -7356,40 +7356,40 @@ static void test_store_to_store_family(void)
     const uint8_t swne[] = { 0x33u, 0x11u, 0x44u, 0x55u };
     for (unsigned i = 0; i < 4; i++) mem_write8_phys(sys, DST + i, swne[i]);
     RESET(8);
-    sys->cpu.cc = 0xFF;
+    sys->cpu->cc = 0xFF;
     RUN(W32(OP_SWNE, 3, 0x00u, 0x66u));        /* the reference is not present */
-    check_eq(sys->cpu.cc, 0u, "SWNE that never finds equality sets CC = 0");
-    check_eq(sys->cpu.DR_HI, DST + 4,
+    check_eq(sys->cpu->cc, 0u, "SWNE that never finds equality sets CC = 0");
+    check_eq(sys->cpu->DR_HI, DST + 4,
              "and SWNE also leaves DR just past the 4 bytes scanned -- "
              "pg-179: 'DR is updated after each byte is compared'");
     for (unsigned i = 0; i < 4; i++) mem_write8_phys(sys, DST + i, swne[i]);
     RESET(8);
-    sys->cpu.cc = 0xFF;
+    sys->cpu->cc = 0xFF;
     RUN(W32(OP_SWNE, 3, 0x00u, 0x77u));
-    check_eq(sys->cpu.cc, 0u, "SWNE with no equality in the string sets CC = 0");
+    check_eq(sys->cpu->cc, 0u, "SWNE with no equality in the string sets CC = 0");
     mem_write8_phys(sys, DST + 0, 0x33u);
     mem_write8_phys(sys, DST + 1, 0x22u);
     mem_write8_phys(sys, DST + 2, 0x11u);
     RESET(8);
-    sys->cpu.cc = 0xFF;
+    sys->cpu->cc = 0xFF;
     RUN(W32(OP_SWNE, 2, 0x00u, 0x22u));
-    check_eq(sys->cpu.cc, 1u,
+    check_eq(sys->cpu->cc, 1u,
              "SWNE stops on EQUALITY and reports CC = 1 -- the sheet's parenthetical "
              "'(DR) string byte > reference byte' is copied from SWEQ and cannot be "
              "literal, since the byte it stops on is equal by definition");
-    check_eq(sys->cpu.DR_HI, DST + 1,
+    check_eq(sys->cpu->DR_HI, DST + 1,
              "and leaves DR pointing AT that byte -- pg-179: 'execution terminates "
              "leaving DR pointing to that byte' (the equal byte is at index 1)");
 
     /* L = 0 leaves DR alone but still sets CC = 0, which is not the same as leaving
      * CC alone: 10.6 and 10.7 both say so. */
     RESET(0);
-    sys->cpu.cc = 0xFF;
+    sys->cpu->cc = 0xFF;
     RUN(HDR1(OP_SWEQ, 0x00u, 0x00u));
-    check_eq(sys->cpu.cc, 0u, "SWEQ with L = 0 leaves CC = 0 explicitly");
-    sys->cpu.cc = 0xFF;
+    check_eq(sys->cpu->cc, 0u, "SWEQ with L = 0 leaves CC = 0 explicitly");
+    sys->cpu->cc = 0xFF;
     RUN(HDR1(OP_SWNE, 0x00u, 0x00u));
-    check_eq(sys->cpu.cc, 0u, "and so does SWNE");
+    check_eq(sys->cpu->cc, 0u, "and so does SWNE");
 
     /* ==================================================================
      * 10.9 ANDS / ORS / NEQS -- ACC unused in the 32-bit form.
@@ -7414,21 +7414,21 @@ static void test_store_to_store_family(void)
     RESET(8);
     for (unsigned i = 0; i < 3; i++) mem_write8_phys(sys, DST + i, 0xF0u);
     for (unsigned i = 0; i < 3; i++) mem_write8_phys(sys, SRC + i, 0x3Cu);
-    sys->cpu.ACC    = D3(3);
-    sys->cpu.ACC_HI = SRC;
-    sys->cpu.B = 0x00000000u;
+    sys->cpu->ACC    = D3(3);
+    sys->cpu->ACC_HI = SRC;
+    sys->cpu->B = 0x00000000u;
     RUN(W16(OP_ANDS, 2));
     check_eq(mem_read8_phys(sys, DST + 0), 0x30u,
              "in the 16-bit form the source is the (ACC) string, so ANDS gives "
              "0xF0 & 0x3C = 0x30");
     /* 10.2 check 4: the 16-bit form needs the ACC descriptor's length >= L. */
-    d0 = sys->cpu.trap_depth;
-    sys->cpu.ACC = D3(2);                      /* shorter than L = 3 */
+    d0 = sys->cpu->trap_depth;
+    sys->cpu->ACC = D3(2);                      /* shorter than L = 3 */
     RUN(W16(OP_ANDS, 2));
-    check(sys->cpu.trap_depth == d0 + 1u,
+    check(sys->cpu->trap_depth == d0 + 1u,
           "10.2 check 4: in the 16-bit form the ACC descriptor's length must be at "
           "least L");
-    sys->cpu.trap_depth = 0; sys->cpu.halted = false;
+    sys->cpu->trap_depth = 0; sys->cpu->halted = false;
 
     /* ==================================================================
      * 10.8 CPS -- two strings compared byte by byte.
@@ -7436,25 +7436,25 @@ static void test_store_to_store_family(void)
     RESET(8);
     for (unsigned i = 0; i < 4; i++) mem_write8_phys(sys, DST + i, 0x20u);
     for (unsigned i = 0; i < 4; i++) mem_write8_phys(sys, SRC + i, 0x20u);
-    sys->cpu.ACC    = D3(4);
-    sys->cpu.ACC_HI = SRC;
-    sys->cpu.cc = 0xFF;
+    sys->cpu->ACC    = D3(4);
+    sys->cpu->ACC_HI = SRC;
+    sys->cpu->cc = 0xFF;
     RUN(W32(OP_CPS, 3, 0x00u, 0x00u));
-    check_eq(sys->cpu.cc, 0u, "CPS with two equal strings sets CC = 0");
-    check_eq(sys->cpu.DR_HI, DST + 4, "and DR has moved past the 4 bytes compared (the point reached)");
-    check_eq(sys->cpu.ACC_HI, SRC + 4, "and so has ACC");
+    check_eq(sys->cpu->cc, 0u, "CPS with two equal strings sets CC = 0");
+    check_eq(sys->cpu->DR_HI, DST + 4, "and DR has moved past the 4 bytes compared (the point reached)");
+    check_eq(sys->cpu->ACC_HI, SRC + 4, "and so has ACC");
     mem_write8_phys(sys, SRC + 2, 0x30u);
-    sys->cpu.DR = D3(8); sys->cpu.ACC = D3(4);
-    sys->cpu.DR_HI = DST; sys->cpu.ACC_HI = SRC; sys->cpu.cc = 0xFF;
+    sys->cpu->DR = D3(8); sys->cpu->ACC = D3(4);
+    sys->cpu->DR_HI = DST; sys->cpu->ACC_HI = SRC; sys->cpu->cc = 0xFF;
     RUN(W32(OP_CPS, 3, 0x00u, 0x00u));
-    check_eq(sys->cpu.cc, 3u, "CPS with the source byte greater gives CC = 3");
-    check_eq(sys->cpu.DR_HI, DST + 2, "and DR points at the unequal byte");
-    check_eq(sys->cpu.ACC_HI, SRC + 2, "and ACC likewise");
+    check_eq(sys->cpu->cc, 3u, "CPS with the source byte greater gives CC = 3");
+    check_eq(sys->cpu->DR_HI, DST + 2, "and DR points at the unequal byte");
+    check_eq(sys->cpu->ACC_HI, SRC + 2, "and ACC likewise");
     mem_write8_phys(sys, SRC + 1, 0x10u);
-    sys->cpu.DR = D3(8); sys->cpu.ACC = D3(4);
-    sys->cpu.DR_HI = DST; sys->cpu.ACC_HI = SRC; sys->cpu.cc = 0xFF;
+    sys->cpu->DR = D3(8); sys->cpu->ACC = D3(4);
+    sys->cpu->DR_HI = DST; sys->cpu->ACC_HI = SRC; sys->cpu->cc = 0xFF;
     RUN(W32(OP_CPS, 3, 0x00u, 0x00u));
-    check_eq(sys->cpu.cc, 2u, "CPS with the destination byte greater gives CC = 2");
+    check_eq(sys->cpu->cc, 2u, "CPS with the destination byte greater gives CC = 2");
 
     /* The 32-bit form extends a short (ACC) string with the FILLER, which is a
      * different rule from the 16-bit form's check 4 (which refuses instead).  A
@@ -7464,11 +7464,11 @@ static void test_store_to_store_family(void)
     RESET(8);
     for (unsigned i = 0; i < 2; i++) mem_write8_phys(sys, SRC + i, 0xEEu);
     for (unsigned i = 0; i < 4; i++) mem_write8_phys(sys, DST + i, 0xEEu);
-    sys->cpu.ACC    = D3(2);
-    sys->cpu.ACC_HI = SRC;
-    sys->cpu.cc = 0xFF;
+    sys->cpu->ACC    = D3(2);
+    sys->cpu->ACC_HI = SRC;
+    sys->cpu->cc = 0xFF;
     RUN(W32(OP_CPS, 3, 0x00u, 0xEEu));        /* L = 4, string is only 2 long */
-    check_eq(sys->cpu.cc, 0u,
+    check_eq(sys->cpu->cc, 0u,
              "CPS compares the filler against the destination bytes past the end of "
              "the (ACC) string, and they match, so no inequality is found");
 
@@ -7496,13 +7496,13 @@ static void test_store_to_store_family(void)
     };
     for (unsigned i = 0; i < sizeof ov / sizeof ov[0]; i++) {
         RESET(32);
-        sys->cpu.ACC    = D3(ov[i].alen);
-        sys->cpu.ACC_HI = BASE + ov[i].soff;
-        sys->cpu.DR     = D3(32);
-        sys->cpu.DR_HI  = BASE + ov[i].doff;
-        sys->cpu.cc = 0xFF;
+        sys->cpu->ACC    = D3(ov[i].alen);
+        sys->cpu->ACC_HI = BASE + ov[i].soff;
+        sys->cpu->DR     = D3(32);
+        sys->cpu->DR_HI  = BASE + ov[i].doff;
+        sys->cpu->cc = 0xFF;
         RUN(W32(OP_CHOV, 7, 0x00u, 0x00u));
-        check_eq(sys->cpu.cc, ov[i].want, ov[i].what);
+        check_eq(sys->cpu->cc, ov[i].want, ov[i].what);
     }
     /* THE 32-BIT SHORT-SOURCE TOLERANCE, as a PAIR, because it is the one place
      * CHOV's answer depends on the instruction format.  10.11's note: "If the (ACC)
@@ -7513,41 +7513,41 @@ static void test_store_to_store_family(void)
      * comes from the filler, not from ACC) and CC = 2 in the 16-bit form, where it
      * is not tolerated. */
     RESET(32);
-    sys->cpu.ACC    = D3(3);
-    sys->cpu.ACC_HI = BASE + 100;
-    sys->cpu.DR     = D3(32);
-    sys->cpu.DR_HI  = BASE + 102;
-    sys->cpu.cc = 0xFF;
+    sys->cpu->ACC    = D3(3);
+    sys->cpu->ACC_HI = BASE + 100;
+    sys->cpu->DR     = D3(32);
+    sys->cpu->DR_HI  = BASE + 102;
+    sys->cpu->cc = 0xFF;
     RUN(W32(OP_CHOV, 7, 0x00u, 0x00u));
-    check_eq(sys->cpu.cc, 1u,
+    check_eq(sys->cpu->cc, 1u,
              "a right overlap with a three-byte (ACC) string under L = 8 is "
              "PERMISSIBLE in the 32-bit form, so it lands in the CC = 0/1 class");
-    sys->cpu.trap_depth = 0; sys->cpu.halted = false;
+    sys->cpu->trap_depth = 0; sys->cpu->halted = false;
     RESET(32);
-    sys->cpu.ACC    = D3(3);
-    sys->cpu.ACC_HI = BASE + 100;
-    sys->cpu.DR     = D3(32);
-    sys->cpu.DR_HI  = BASE + 102;
-    sys->cpu.cc = 0xFF;
+    sys->cpu->ACC    = D3(3);
+    sys->cpu->ACC_HI = BASE + 100;
+    sys->cpu->DR     = D3(32);
+    sys->cpu->DR_HI  = BASE + 102;
+    sys->cpu->cc = 0xFF;
     RUN(W16(OP_CHOV, 2));                    /* L = 3, matching the (ACC) string */
-    check_eq(sys->cpu.cc, 2u,
+    check_eq(sys->cpu->cc, 2u,
              "SANITY: the same overlap in the 16-bit form is corrupting, so CC = 2 "
              "-- a handler that ignored the format would give 1 for both");
 
     /* A zero-length (ACC) string: "if the length of the (ACC) string is zero, no
      * overlap is indicated" -- even with the addresses identical. */
     RESET(32);
-    sys->cpu.ACC = D3(0); sys->cpu.ACC_HI = SRC;
-    sys->cpu.DR_HI = SRC;
-    sys->cpu.cc = 0xFF;
+    sys->cpu->ACC = D3(0); sys->cpu->ACC_HI = SRC;
+    sys->cpu->DR_HI = SRC;
+    sys->cpu->cc = 0xFF;
     RUN(W32(OP_CHOV, 7, 0x00u, 0x00u));
-    check_eq(sys->cpu.cc, 0u, "a zero-length (ACC) string indicates no overlap");
+    check_eq(sys->cpu->cc, 0u, "a zero-length (ACC) string indicates no overlap");
     /* L = 0 also gives CC = 0. */
-    sys->cpu.trap_depth = 0; sys->cpu.halted = false;
+    sys->cpu->trap_depth = 0; sys->cpu->halted = false;
     RESET(0);
-    sys->cpu.ACC = D3(0); sys->cpu.ACC_HI = SRC; sys->cpu.cc = 0xFF;
+    sys->cpu->ACC = D3(0); sys->cpu->ACC_HI = SRC; sys->cpu->cc = 0xFF;
     RUN(HDR1(OP_CHOV, 0x00u, 0x00u));
-    check_eq(sys->cpu.cc, 0u, "CHOV with L = 0 sets CC = 0");
+    check_eq(sys->cpu->cc, 0u, "CHOV with L = 0 sets CC = 0");
 
     /* ==================================================================
      * 10.16 TTR / 10.17 TCH -- a table addressed from ACC.
@@ -7555,22 +7555,22 @@ static void test_store_to_store_family(void)
     /* TTR: 0x18 = type 0, size code 3 (8-bit) exactly as 10.16 demands. */
     RESET(8);
     for (unsigned i = 0; i < 4; i++) mem_write8_phys(sys, SRC + i, (uint8_t)(0x41u + i));
-    sys->cpu.ACC    = D3(4);
-    sys->cpu.ACC_HI = SRC;
+    sys->cpu->ACC    = D3(4);
+    sys->cpu->ACC_HI = SRC;
     for (unsigned i = 0; i < 4; i++) mem_write8_phys(sys, DST + i, (uint8_t)i);
-    sys->cpu.DR_HI = DST;
+    sys->cpu->DR_HI = DST;
     RUN(W32(OP_TTR, 3, 0x00u, 0x00u));
     check_eq(mem_read8_phys(sys, DST + 0), 0x41u, "TTR replaces byte 0 with table[0]");
     check_eq(mem_read8_phys(sys, DST + 3), 0x44u, "and byte 3 with table[3]");
-    check_eq(sys->cpu.ACC_HI, SRC, "(ACC) is unaltered");
+    check_eq(sys->cpu->ACC_HI, SRC, "(ACC) is unaltered");
     /* A byte at or above the bound interrupts. */
-    sys->cpu.DR_HI = DST;
+    sys->cpu->DR_HI = DST;
     mem_write8_phys(sys, DST + 0, 0x09u);
-    d0 = sys->cpu.trap_depth;
+    d0 = sys->cpu->trap_depth;
     RUN(W32(OP_TTR, 3, 0x00u, 0x00u));
-    check(sys->cpu.trap_depth == d0 + 1u,
+    check(sys->cpu->trap_depth == d0 + 1u,
           "a (DR) byte not less than the table's bound interrupts -- 10.16");
-    sys->cpu.trap_depth = 0; sys->cpu.halted = false;
+    sys->cpu->trap_depth = 0; sys->cpu->halted = false;
 
     /* USC AND BCI MUST NOT BE SET.  Both change how a modifier is used -- 2.1
      * scales it when USC is clear, and 2.1's BCI is a bound-check inhibit -- so a
@@ -7579,28 +7579,28 @@ static void test_store_to_store_family(void)
     for (unsigned bit = 6; bit <= 7; bit++) {
         RESET(8);
         for (unsigned i = 0; i < 4; i++) mem_write8_phys(sys, SRC + i, (uint8_t)(0x41u + i));
-        sys->cpu.ACC    = ED(0x18u | (32u << 8) | (1u << bit));
-        sys->cpu.ACC_HI = SRC;
+        sys->cpu->ACC    = ED(0x18u | (32u << 8) | (1u << bit));
+        sys->cpu->ACC_HI = SRC;
         for (unsigned i = 0; i < 4; i++) mem_write8_phys(sys, DST + i, (uint8_t)i);
-        sys->cpu.DR_HI = DST;
-        d0 = sys->cpu.trap_depth;
+        sys->cpu->DR_HI = DST;
+        d0 = sys->cpu->trap_depth;
         RUN(W32(OP_TTR, 3, 0x00u, 0x00u));
-        check(sys->cpu.trap_depth == d0 + 1u,
+        check(sys->cpu->trap_depth == d0 + 1u,
               bit == 6 ? "TTR refuses a table descriptor with USC set"
                        : "TTR refuses a table descriptor with BCI set");
-        sys->cpu.trap_depth = 0; sys->cpu.halted = false;
+        sys->cpu->trap_depth = 0; sys->cpu->halted = false;
         RESET(8);
         for (unsigned i = 0; i < 4; i++) mem_write8_phys(sys, SRC + i, 0x00u);
-        sys->cpu.ACC    = ED(0x00u | (32u << 8) | (1u << bit));
-        sys->cpu.ACC_HI = SRC;
+        sys->cpu->ACC    = ED(0x00u | (32u << 8) | (1u << bit));
+        sys->cpu->ACC_HI = SRC;
         for (unsigned i = 0; i < 4; i++) mem_write8_phys(sys, DST + i, (uint8_t)i);
-        sys->cpu.DR_HI = DST;
-        d0 = sys->cpu.trap_depth;
+        sys->cpu->DR_HI = DST;
+        d0 = sys->cpu->trap_depth;
         RUN(W32(OP_TCH, 3, 0x00u, 0x00u));
-        check(sys->cpu.trap_depth == d0 + 1u,
+        check(sys->cpu->trap_depth == d0 + 1u,
               bit == 6 ? "and TCH refuses a table descriptor with USC set"
                        : "and TCH refuses a table descriptor with BCI set");
-        sys->cpu.trap_depth = 0; sys->cpu.halted = false;
+        sys->cpu->trap_depth = 0; sys->cpu->halted = false;
     }
 
     /* TCH: size code 0, a 1-BIT table, and the byte splits into modifier and bit
@@ -7608,18 +7608,18 @@ static void test_store_to_store_family(void)
     RESET(8);
     for (unsigned i = 0; i < 4; i++) mem_write8_phys(sys, SRC + i, 0x00u);
     mem_write8_phys(sys, SRC + 1, 0x04u);      /* table byte 1: bit number 5 */
-    sys->cpu.ACC    = ED(0x00u | (32u << 8));      /* type 0, size code 0, bound 32 */
-    sys->cpu.ACC_HI = SRC;
+    sys->cpu->ACC    = ED(0x00u | (32u << 8));      /* type 0, size code 0, bound 32 */
+    sys->cpu->ACC_HI = SRC;
     for (unsigned i = 0; i < 2; i++) mem_write8_phys(sys, DST + i, 0x00u);
-    sys->cpu.DR_HI = DST; sys->cpu.cc = 0xFF;
+    sys->cpu->DR_HI = DST; sys->cpu->cc = 0xFF;
     RUN(W32(OP_TCH, 1, 0x00u, 0x00u));
-    check_eq(sys->cpu.cc, 0u, "TCH finds no non-zero check bit: CC = 0");
+    check_eq(sys->cpu->cc, 0u, "TCH finds no non-zero check bit: CC = 0");
     /* Byte 0x0D = 0000 1101: modifier 0x0D >> 3 = 1, bit number 5.  Table byte 1
      * has bit 5 set (0x20), so this must be CC = 1. */
     mem_write8_phys(sys, DST + 0, 0x0Du);
-    sys->cpu.DR_HI = DST; sys->cpu.cc = 0xFF;
+    sys->cpu->DR_HI = DST; sys->cpu->cc = 0xFF;
     RUN(W32(OP_TCH, 1, 0x00u, 0x00u));
-    check_eq(sys->cpu.cc, 1u,
+    check_eq(sys->cpu->cc, 1u,
              "TCH: byte 0x0D splits into modifier 1 (0x0D >> 3) and bit number 5 "
              "(0x0D & 7), and section 2.1 numbers bits from the MOST significant, so "
              "bit number 5 is mask 0x04 -- which table byte 1 has set");
@@ -7630,7 +7630,7 @@ static void test_store_to_store_family(void)
      * ================================================================== */
     RESET(8);
     for (unsigned i = 0; i < 3; i++) mem_write8_phys(sys, DST + i, 0x00u);
-    sys->cpu.cc = 0;
+    sys->cpu->cc = 0;
     RUN(W32(OP_INS, 2, 0xC3u, 0x7Eu));
     check_eq(mem_read8_phys(sys, DST + 0), 0x7Eu,
              "INS with CC = 0 writes the LITERAL byte, completely");
@@ -7640,7 +7640,7 @@ static void test_store_to_store_family(void)
     check_eq(mem_read8_phys(sys, DST + 0), 0xC3u,
              "INS with CC != 0 writes the MASK byte instead -- and it is the source, "
              "not a mask, so all eight bits land");
-    check_eq(sys->cpu.cc, 2u, "INS leaves CC unaltered");
+    check_eq(sys->cpu->cc, 2u, "INS leaves CC unaltered");
 
     /* ==================================================================
      * 10.13 PK -- zone/numeric bytes into packed decimal in ACC.
@@ -7648,25 +7648,25 @@ static void test_store_to_store_family(void)
     RESET(8);
     cpu_set_acs(sys, 1);
     for (unsigned i = 0; i < 3; i++) mem_write8_phys(sys, DST + i, (uint8_t)(0x30u + i));
-    sys->cpu.ACC = 0x0000000Cu;                /* sign #C positive (least significant nibble), no digits yet */
-    sys->cpu.PSR &= ~(uint32_t)PSR_OV;
+    sys->cpu->ACC = 0x0000000Cu;                /* sign #C positive (least significant nibble), no digits yet */
+    sys->cpu->PSR &= ~(uint32_t)PSR_OV;
     RUN(W32(OP_PK, 2, 0x00u, 0x00u));
-    check_eq(sys->cpu.ACC, 0x0000012Cu,
+    check_eq(sys->cpu->ACC, 0x0000012Cu,
              "PK shifts ACC decimally left by one place and inserts the byte's low "
              "nibble next to the sign, so the FIRST byte becomes the LEAST "
              "significant digit: 0x30, 0x31, 0x32 give 012 with the sign nibble #C "
              "still the least significant nibble");
-    check_eq((sys->cpu.PSR & PSR_OV) != 0, 0u,
+    check_eq((sys->cpu->PSR & PSR_OV) != 0, 0u,
              "and OV is cleared when nothing was shifted off the top");
     /* Overflow: more digits than the accumulator can hold.  A 28-bit digit field is
      * seven nibbles, so the eighth digit is the first to be pushed out. */
     RESET(16);
     cpu_set_acs(sys, 1);                      /* ACS = 32: seven digits, not fifteen */
     for (unsigned i = 0; i < 9; i++) mem_write8_phys(sys, DST + i, 0x39u);
-    sys->cpu.ACC = 0x0000000Cu;
-    sys->cpu.PSR &= ~(uint32_t)PSR_OV;
+    sys->cpu->ACC = 0x0000000Cu;
+    sys->cpu->PSR &= ~(uint32_t)PSR_OV;
     RUN(W32(OP_PK, 8, 0x00u, 0x00u));
-    check_eq((sys->cpu.PSR & PSR_OV) != 0, 1u,
+    check_eq((sys->cpu->PSR & PSR_OV) != 0, 1u,
              "PK sets OV when a non-zero digit is shifted off the top of ACC: nine "
              "digits do not fit in seven");
     /* A shift that pushes out ZEROES is not an overflow: 2.1 and 9.35 both speak of
@@ -7684,19 +7684,19 @@ static void test_store_to_store_family(void)
                                   0x33u, 0x34u, 0x30u, 0x39u };
         for (unsigned i = 0; i < 8; i++) mem_write8_phys(sys, DST + i, digs[i]);
     }
-    sys->cpu.ACC = 0x0000000Cu;
-    sys->cpu.PSR &= ~(uint32_t)PSR_OV;
+    sys->cpu->ACC = 0x0000000Cu;
+    sys->cpu->PSR &= ~(uint32_t)PSR_OV;
     RUN(W32(OP_PK, 7, 0x00u, 0x00u));
-    check_eq((sys->cpu.PSR & PSR_OV) != 0, 0u,
+    check_eq((sys->cpu->PSR & PSR_OV) != 0, 0u,
              "PK shifting a ZERO out of the top of the digit field does not set OV: "
              "only the top nibble is zero and only it is shifted out");
-    check_eq(sys->cpu.ACC, 0x5123409Cu,
+    check_eq(sys->cpu->ACC, 0x5123409Cu,
              "and the result is 5123409: the FIRST digit has been shifted out by the "
              "eighth, which is what the zero nibble at the top bought, and 0xC is "
              "still the sign");
 
     /* The sign digit is never shifted, so it survives an overflow. */
-    check_eq(sys->cpu.ACC & 0xFu, 0xCu,
+    check_eq(sys->cpu->ACC & 0xFu, 0xCu,
              "and PK leaves the sign digit unaltered");
 
     #undef W32
@@ -7742,7 +7742,7 @@ static void test_vmy_dope_vector_multiply(void)
                          | (0u << 21) | (0u << 18) | ((uint32_t)(i) & 0x3FFFFu))
     #define PI(op, i)   ((((uint32_t)(op) >> 1) << 25) | (3u << 23) \
                          | (2u << 21) | (0u << 18) | ((uint32_t)(i) & 0x3FFFFu))
-    #define STEP(w) do { sys->cpu.LNB = BASE; sys->cpu.PC = CODE;        \
+    #define STEP(w) do { sys->cpu->LNB = BASE; sys->cpu->PC = CODE;        \
                          mem_write32_phys(sys, CODE, (w));               \
                          cpu_step(sys); } while (0)
     /* -3 in the 18-bit N field: bit 17 is the sign, so it is 0x3FFFD. */
@@ -7754,46 +7754,46 @@ static void test_vmy_dope_vector_multiply(void)
             mem_write32_phys(sys, BASE + 8, (uint32_t)(int32_t)(zv));    \
         } while (0)
     /* 0x14 = type 0, size code 5 (32 bits) -- exactly what 7.9 requires. */
-    #define SETDR() do { sys->cpu.DR = ED(0x14u | (16u << 8));                \
-                         sys->cpu.DR_HI = BASE; } while (0)
+    #define SETDR() do { sys->cpu->DR = ED(0x14u | (16u << 8));                \
+                         sys->cpu->DR_HI = BASE; } while (0)
 
     /* ---- the sheet's own example: Z(5:9), i = 8, modifier 3 ---- */
     SETDR(); DOPE(5, 1, 5);
-    sys->cpu.B = 0xDEADBEEFu;
+    sys->cpu->B = 0xDEADBEEFu;
     STEP(IW(OP_VMY, 8));
-    check_eq(sys->cpu.B, 3u,
+    check_eq(sys->cpu->B, 3u,
              "VMY: with x = 5, y = 1, z = 5 and i = 8, (i-x)y = 3 is left in B -- "
              "the worked example from fig 34");
 
     /* ---- the inclusive comparison, as a pair ---- */
     SETDR(); DOPE(5, 1, 4);                 /* r = 3, z = 4: one to spare */
-    sys->cpu.B = 0xFFFFFFFFu;
+    sys->cpu->B = 0xFFFFFFFFu;
     STEP(IW(OP_VMY, 8));
-    check_eq(sys->cpu.B, 3u, "VMY accepts a result one below z");
+    check_eq(sys->cpu->B, 3u, "VMY accepts a result one below z");
     SETDR(); DOPE(5, 1, 3);                 /* r = 3, z = 3: exactly equal */
-    uint32_t d0 = sys->cpu.trap_depth;
-    sys->cpu.B = 0xFFFFFFFFu;
+    uint32_t d0 = sys->cpu->trap_depth;
+    sys->cpu->B = 0xFFFFFFFFu;
     STEP(IW(OP_VMY, 8));
-    check(sys->cpu.trap_depth == d0 + 1u,
+    check(sys->cpu->trap_depth == d0 + 1u,
           "VMY rejects a result EQUAL to z -- 7.9's program-error list says "
           "'(i-x)y > z (includes (i-x)y = z)', and that parenthetical is the whole "
           "difference between > and >=");
-    check_eq(sys->cpu.B, 0xFFFFFFFFu,
+    check_eq(sys->cpu->B, 0xFFFFFFFFu,
              "and the trapped VMY leaves B alone rather than writing the bad "
              "modifier");
-    sys->cpu.trap_depth = 0; sys->cpu.halted = false;
+    sys->cpu->trap_depth = 0; sys->cpu->halted = false;
 
     /* ---- y multiplies, and all of it is signed ---- */
     SETDR(); DOPE(2, 3, 100);
     STEP(IW(OP_VMY, 7));                  /* (7-2)*3 = 15 */
-    check_eq(sys->cpu.B, 15u, "VMY multiplies (i-x) by y, not just by one");
+    check_eq(sys->cpu->B, 15u, "VMY multiplies (i-x) by y, not just by one");
     SETDR(); DOPE(-2, 4, 100);
     STEP(IW(OP_VMY, 6));                  /* (6 - -2)*4 = 32 */
-    check_eq(sys->cpu.B, 32u,
+    check_eq(sys->cpu->B, 32u,
              "and x is SIGNED: a lower limit of -2 gives (6-(-2))*4, not (6-2)*4");
     SETDR(); DOPE(0, 5, 100);
     STEP(IW(OP_VMY, NEG3));              /* i is signed too */
-    check_eq(sys->cpu.B, (uint32_t)-15u,
+    check_eq(sys->cpu->B, (uint32_t)-15u,
              "SANITY: and so is i -- a negative subscript gives -15 here, so a "
              "handler that read the operand as unsigned would give a different "
              "answer for the same word");
@@ -7803,37 +7803,37 @@ static void test_vmy_dope_vector_multiply(void)
      * being read as unsigned would give identical bits -- but (i-x)y = -15
      * compared against z = -10 is only ACCEPTED if the comparison is signed. */
     SETDR(); DOPE(0, 5, -10);
-    sys->cpu.B = 0xFFFFFFFFu;
+    sys->cpu->B = 0xFFFFFFFFu;
     STEP(IW(OP_VMY, NEG3));
-    check_eq(sys->cpu.B, (uint32_t)-15u,
+    check_eq(sys->cpu->B, (uint32_t)-15u,
              "VMY compares (i-x)y against z as SIGNED quantities: -15 is less than "
              "-10, so it is accepted and B is written -- read unsigned, -15 would be "
              "the largest number there is and would be rejected");
 
     /* ---- the descriptor check ---- */
     DOPE(5, 1, 5);
-    sys->cpu.DR = ED(0x18u | (16u << 8));         /* type 0, but size code 3 (8 bits) */
-    sys->cpu.DR_HI = BASE;
-    sys->cpu.B = 0xDEADBEEFu;                 /* re-seeded: the last case left -15 */
-    d0 = sys->cpu.trap_depth;
+    sys->cpu->DR = ED(0x18u | (16u << 8));         /* type 0, but size code 3 (8 bits) */
+    sys->cpu->DR_HI = BASE;
+    sys->cpu->B = 0xDEADBEEFu;                 /* re-seeded: the last case left -15 */
+    d0 = sys->cpu->trap_depth;
     STEP(IW(OP_VMY, 8));
-    check(sys->cpu.trap_depth == d0 + 1u,
+    check(sys->cpu->trap_depth == d0 + 1u,
           "VMY refuses a DR descriptor whose size code is not 32 bits -- 7.9 lists "
           "'Incorrect type and size code of descriptor in DR (see 12.6/10.4)'");
-    check_eq(sys->cpu.B, 0xDEADBEEFu, "and B is untouched");
-    sys->cpu.trap_depth = 0; sys->cpu.halted = false;
-    sys->cpu.DR = ED(0x1Au | (16u << 8));         /* type 1 */
-    sys->cpu.DR_HI = BASE;
-    d0 = sys->cpu.trap_depth;
+    check_eq(sys->cpu->B, 0xDEADBEEFu, "and B is untouched");
+    sys->cpu->trap_depth = 0; sys->cpu->halted = false;
+    sys->cpu->DR = ED(0x1Au | (16u << 8));         /* type 1 */
+    sys->cpu->DR_HI = BASE;
+    d0 = sys->cpu->trap_depth;
     STEP(IW(OP_VMY, 8));
-    check(sys->cpu.trap_depth == d0 + 1u, "and a type 1 descriptor");
-    sys->cpu.trap_depth = 0; sys->cpu.halted = false;
+    check(sys->cpu->trap_depth == d0 + 1u, "and a type 1 descriptor");
+    sys->cpu->trap_depth = 0; sys->cpu->halted = false;
 
     /* Indirect address forms are a listed program error. */
     SETDR();
-    d0 = sys->cpu.trap_depth;
+    d0 = sys->cpu->trap_depth;
     STEP(PI(OP_VMY, 8));
-    check(sys->cpu.trap_depth == d0 + 1u,
+    check(sys->cpu->trap_depth == d0 + 1u,
           "VMY with an INDIRECT operand form takes the program error 7.9 lists as "
           "'Indirect address form (see 12.8/12.2)'");
     #undef IW
@@ -7867,42 +7867,42 @@ static void test_rot(void)
     const uint32_t CODE = 0x00006000;
     #define RW(op, n) ((((uint32_t)(op) >> 1) << 25) | (3u << 23) \
                        | (0u << 21) | (0u << 18) | ((uint32_t)(n) & 0x3FFFFu))
-    #define RUN(w) do { sys->cpu.PC = CODE; mem_write32_phys(sys, CODE, (w)); \
+    #define RUN(w) do { sys->cpu->PC = CODE; mem_write32_phys(sys, CODE, (w)); \
                         cpu_step(sys); } while (0)
 
     /* ---- ACS = 32 ---- */
     cpu_set_acs(sys, 1);
     /* Bits 31 and 30 set: a one-place left rotate must land them on 30 and 29. */
-    sys->cpu.ACC = 0xC0000000u;
+    sys->cpu->ACC = 0xC0000000u;
     RUN(RW(OP_ROT, 1));
-    check_eq(sys->cpu.ACC, 0x80000001u,
+    check_eq(sys->cpu->ACC, 0x80000001u,
              "ROT by 1 at ACS = 32 moves the bit at emulator 31 round to emulator 0 "
              "and the bit at 30 up to 31 -- the 9.28 wrap, manual bit 0 = emulator 31");
-    check(sys->cpu.ACC != 0x60000000u,
+    check(sys->cpu->ACC != 0x60000000u,
           "SANITY: the opposite rotate direction would give 0x60000000 -- so this "
           "case distinguishes the direction");
 
     /* Bit 0 set alone plus bit 5: the wrap is what makes the result interesting. */
-    sys->cpu.ACC = 0x80000020u;
+    sys->cpu->ACC = 0x80000020u;
     RUN(RW(OP_ROT, 1));
-    check_eq(sys->cpu.ACC, 0x00000041u,
+    check_eq(sys->cpu->ACC, 0x00000041u,
              "ROT by 1 wraps the bit at emulator bit 31 round to bit 0 and shifts "
              "bit 5 to bit 6");
-    check(sys->cpu.ACC != 0x40000010u,
+    check(sys->cpu->ACC != 0x40000010u,
           "SANITY: the mirror image -- the opposite rotate direction -- would give "
           "0x40000010, so the wrap is being tested from both sides");
 
     /* Count 0 is the identity, and must not be a full-word shift. */
-    sys->cpu.ACC = 0x80000020u;
+    sys->cpu->ACC = 0x80000020u;
     RUN(RW(OP_ROT, 0));
-    check_eq(sys->cpu.ACC, 0x80000020u,
+    check_eq(sys->cpu->ACC, 0x80000020u,
              "ROT by 0 leaves ACC alone -- a rotation by a full word, which a shift "
              "by 32 would leave undefined");
 
     /* The count is the low five bits at ACS = 32: manual bits 27-31. */
-    sys->cpu.ACC = 0x80000001u;
+    sys->cpu->ACC = 0x80000001u;
     RUN(RW(OP_ROT, 31 + (1u << 5)));
-    check_eq(sys->cpu.ACC, 0xC0000000u,
+    check_eq(sys->cpu->ACC, 0xC0000000u,
              "ROT uses only the low five bits of the operand, so 63 behaves as 31 "
              "-- manual bits 0-26 'do not affect the result'.  Rotating left by 31 "
              "is rotating right by one, giving 0xC0000000");
@@ -7912,47 +7912,47 @@ static void test_rot(void)
      * low five: 0x3E0 is 11111 in emulator bits 5-9 and 00000 in bits 0-4.  Under
      * the mapping the count is 0 and ACC is untouched; a reader who took the count
      * from emulator bits 5-9 would rotate by 31 and get a different answer. */
-    sys->cpu.ACC = 0x80000001u;
+    sys->cpu->ACC = 0x80000001u;
     RUN(RW(OP_ROT, 0x3E0));
-    check_eq(sys->cpu.ACC, 0x80000001u,
+    check_eq(sys->cpu->ACC, 0x80000001u,
              "ROT takes the count from emulator bits 0-4 (manual bits 27-31), so an "
              "operand of 0x3E0 -- all ones in emulator bits 5-9 -- counts ZERO and "
              "leaves ACC alone");
-    check(sys->cpu.ACC != 0x00000003u,
+    check(sys->cpu->ACC != 0x00000003u,
           "SANITY: reading the count from emulator bits 5-9 instead would give 31 "
           "and rotate, producing 0xC0000000 -- so this pins which end the count is "
           "at, which a clamped mask cannot");
-    sys->cpu.ACC = 0x80000001u;
+    sys->cpu->ACC = 0x80000001u;
     RUN(RW(OP_ROT, 4));
-    check_eq(sys->cpu.ACC, 0x00000018u,
+    check_eq(sys->cpu->ACC, 0x00000018u,
              "and a count of 4 is four places toward bit 0: the two bits at 31 and 0 "
              "land on 3 and 4");
 
     /* OV is cleared. */
-    sys->cpu.ACC = 0x00000001u;
-    sys->cpu.PSR |= PSR_OV;
+    sys->cpu->ACC = 0x00000001u;
+    sys->cpu->PSR |= PSR_OV;
     RUN(RW(OP_ROT, 1));
-    check_eq((sys->cpu.PSR & PSR_OV) != 0, 0u, "ROT clears OV -- 9.28");
+    check_eq((sys->cpu->PSR & PSR_OV) != 0, 0u, "ROT clears OV -- 9.28");
 
     /* ---- ACS = 64: six count bits and a 64-bit wrap ---- */
     cpu_set_acs(sys, 2);
-    sys->cpu.ACC = 0x00000000u; sys->cpu.ACC_HI = 0xC0000000u;
+    sys->cpu->ACC = 0x00000000u; sys->cpu->ACC_HI = 0xC0000000u;
     RUN(RW(OP_ROT, 1));
-    check_eq((uint64_t)sys->cpu.ACC_HI << 32 | sys->cpu.ACC, 0x8000000000000001ull,
+    check_eq((uint64_t)sys->cpu->ACC_HI << 32 | sys->cpu->ACC, 0x8000000000000001ull,
              "at ACS = 64 the same one-place rotation moves the bit at 62 up to 63 "
              "and the bit at 63 round to bit 0");
     /* Bit 63 of the word is emulator bit 31 of ACC_HI; bit 0 of the word is
      * emulator bit 0 of ACC.  Rotating by one must wrap across that boundary. */
-    sys->cpu.ACC = 0x00000001u; sys->cpu.ACC_HI = 0x40000000u;
+    sys->cpu->ACC = 0x00000001u; sys->cpu->ACC_HI = 0x40000000u;
     RUN(RW(OP_ROT, 1));
-    check_eq((uint64_t)sys->cpu.ACC_HI << 32 | sys->cpu.ACC, 0x8000000000000002ull,
+    check_eq((uint64_t)sys->cpu->ACC_HI << 32 | sys->cpu->ACC, 0x8000000000000002ull,
              "and at ACS = 64 the wrap crosses from ACC into ACC_HI -- the 64-bit "
              "word is one object, not two: the bit at 62 goes up to 63 and the bit "
              "at 63 round to bit 0");
     /* Count 0 at 64 bits is the identity too: a shift by 64 is undefined. */
-    sys->cpu.ACC = 0x00000001u; sys->cpu.ACC_HI = 0x40000000u;
+    sys->cpu->ACC = 0x00000001u; sys->cpu->ACC_HI = 0x40000000u;
     RUN(RW(OP_ROT, 0));
-    check_eq((uint64_t)sys->cpu.ACC_HI << 32 | sys->cpu.ACC, 0x4000000000000001ull,
+    check_eq((uint64_t)sys->cpu->ACC_HI << 32 | sys->cpu->ACC, 0x4000000000000001ull,
              "ROT by 0 at ACS = 64 is also the identity");
     #undef RW
     #undef RUN
@@ -8004,7 +8004,7 @@ static void test_ssr(void)
              "no test depends on the field layout");
 
     /* A non-kernel ring may NOT write it, and the attempt leaves it alone. */
-    sys->cpu.SSR = 0x00001100u;               /* ISO (C bit 22) CLEAR: EBCDIC */
+    sys->cpu->SSR = 0x00001100u;               /* ISO (C bit 22) CLEAR: EBCDIC */
     cpu_set_acr(sys, 0x1);            /* not the kernel ring */
     check(!cpu_set_ssr(sys, 0xDEADBEEFu),
           "a write to SSR from a user ring is REFUSED -- PSD 3.2.1 gives it "
@@ -8056,16 +8056,16 @@ static void test_esex_and_the_d_bit(void)
     #define DIRECT(op) ((((uint32_t)(op) >> 1) << 25) | (3u << 23) \
                         | (0u << 21) | (2u << 18) | ((4u >> 2) & 0x3FFFFu))
     #define RUN(w) RUN_IN(sys, w)
-    #define RUN_IN(s_, w) do { (s_)->cpu.PC = CODE;                        \
+    #define RUN_IN(s_, w) do { (s_)->cpu->PC = CODE;                        \
                                mem_write32_phys((s_), CODE, (w));         \
                                cpu_step((s_)); } while (0)
 
     /* ---- 1. ESEX's own three effects, and bit 31 ---- */
-    sys->cpu.TOS = BASE; sys->cpu.SF = BASE + 0x100; sys->cpu.LNB = BASE;
+    sys->cpu->TOS = BASE; sys->cpu->SF = BASE + 0x100; sys->cpu->LNB = BASE;
     mem_write32_phys(sys, BASE + 0xFC, 0x80001000u);      /* bit 31 set in the popped word: the top item, below SF */
-    uint32_t sf0 = sys->cpu.SF, tos0 = sys->cpu.TOS;
+    uint32_t sf0 = sys->cpu->SF, tos0 = sys->cpu->TOS;
     RUN(DIRECT(OP_ESEX));
-    check_eq(sys->cpu.PC, 0x00001000u,
+    check_eq(sys->cpu->PC, 0x00001000u,
              "ESEX: bits 0-30 of the TOS word become PC and BIT 31 IS IGNORED -- "
              "0x80001000 gives 0x00001000, not a sign-extended or wrapped value");
     /* 6.10: "SF is decremented by 1 WORD".  SF COUNTS WORDS.  This asserted -4 on the
@@ -8073,10 +8073,10 @@ static void test_esex_and_the_d_bit(void)
      * in the tree that said so -- every other SF movement is `+= 1`, `+= 2`, `+= acs`,
      * `+= words` -- and SFL.md 10.6 says the register "expands and contracts in 32-bit
      * steps".  The byte-address reading made ESEX move SF four times too far. */
-    check_eq(sys->cpu.SF, sf0 - 4u,
+    check_eq(sys->cpu->SF, sf0 - 4u,
              "ESEX decrements SF by ONE WORD -- SF counts words, as every other SF "
              "movement in the tree does");
-    check_eq((sys->cpu.PSR & PSR_D) != 0, 1u,
+    check_eq((sys->cpu->PSR & PSR_D) != 0, 1u,
              "ESEX sets the D bit, and D is PSR bit 12 -- not a separate flag");
     /* 6.10's effect list ends "All other registers are unchanged", and TOS is a
      * register (REG_TOS 10).  The handler used to advance it by 4 here, which the
@@ -8090,28 +8090,28 @@ static void test_esex_and_the_d_bit(void)
      * system per case costs nothing and makes each pair self-contained. */
     #define STORE_INDIRECT_PAIR(armed) do {                              \
         system_t *s_ = make_system();                                     \
-        s_->cpu.LNB = BASE;                                               \
+        s_->cpu->LNB = BASE;                                               \
         mem_write32_phys(s_, PTR, DECOY);  /* the descriptor in store */  \
-        s_->cpu.DR  = ED(0x28u | (32u << 8));                                 \
-        s_->cpu.DR_HI = REAL;                                             \
-        s_->cpu.ACC = 0x5A5A5A5Au;                                       \
+        s_->cpu->DR  = ED(0x28u | (32u << 8));                                 \
+        s_->cpu->DR_HI = REAL;                                             \
+        s_->cpu->ACC = 0x5A5A5A5Au;                                       \
         mem_write32_phys(s_, DECOY, 0x11111111u);                         \
         mem_write32_phys(s_, REAL,  0x22222222u);                         \
-        s_->cpu.PSR &= ~(uint32_t)PSR_D;                                  \
-        if (armed) s_->cpu.PSR |= PSR_D;                                  \
+        s_->cpu->PSR &= ~(uint32_t)PSR_D;                                  \
+        if (armed) s_->cpu->PSR |= PSR_D;                                  \
         RUN_IN(s_, IND(OP_ST));                                           \
     } while (0)
     system_t *c0 = make_system(), *c1 = make_system();
     #define PAIR_SETUP(t, armed) do {                                     \
-        (t)->cpu.LNB = BASE;                                               \
+        (t)->cpu->LNB = BASE;                                               \
         mem_write32_phys((t), PTR, 0x28030018u);   /* descriptor TYPE word */   \
         mem_write32_phys((t), PTR + 4, DECOY);      /* descriptor ADDRESS word */ \
-        (t)->cpu.DR = ED(0x28u | (32u << 8)); (t)->cpu.DR_HI = REAL;           \
-        (t)->cpu.ACC = 0x5A5A5A5Au;                                       \
+        (t)->cpu->DR = ED(0x28u | (32u << 8)); (t)->cpu->DR_HI = REAL;           \
+        (t)->cpu->ACC = 0x5A5A5A5Au;                                       \
         mem_write32_phys((t), DECOY, 0x11111111u);                        \
         mem_write32_phys((t), REAL, 0x22222222u);                          \
-        (t)->cpu.PSR &= ~(uint32_t)PSR_D;                                  \
-        if (armed) (t)->cpu.PSR |= PSR_D;                                  \
+        (t)->cpu->PSR &= ~(uint32_t)PSR_D;                                  \
+        if (armed) (t)->cpu->PSR |= PSR_D;                                  \
     } while (0)
     PAIR_SETUP(c0, 0); RUN_IN(c0, IND(OP_ST));
     check_eq(mem_read32_phys(c0, DECOY), 0x5A5A5A5Au,
@@ -8124,24 +8124,24 @@ static void test_esex_and_the_d_bit(void)
     check_eq(mem_read32_phys(c1, DECOY), 0x11111111u,
              "and the descriptor in store is untouched -- the substitution is of the "
              "DESCRIPTOR, not of the address the form computes");
-    check_eq((c1->cpu.PSR & PSR_D) != 0, 0u,
+    check_eq((c1->cpu->PSR & PSR_D) != 0, 0u,
              "and the D bit is cleared once the instruction that consumed it ends");
 
     /* ---- 3. a DIRECT form ignores the D bit ---- */
     system_t *e0 = make_system();
-    e0->cpu.LNB = BASE;
+    e0->cpu->LNB = BASE;
     mem_write32_phys(e0, BASE + 4, 0x00000000u);
     mem_write32_phys(e0, REAL, 0x22222222u);
-    e0->cpu.DR_HI = REAL;
-    e0->cpu.ACC = 0x12345678u;
-    e0->cpu.PSR |= PSR_D;
+    e0->cpu->DR_HI = REAL;
+    e0->cpu->ACC = 0x12345678u;
+    e0->cpu->PSR |= PSR_D;
     RUN_IN(e0, DIRECT(OP_ST));
     check_eq(mem_read32_phys(e0, BASE + 4), 0x12345678u,
              "a DIRECT operand form ignores the D bit entirely and loads where it "
              "always would -- 6.10 says so explicitly");
     check_eq(mem_read32_phys(e0, REAL), 0x22222222u,
              "and in particular does not divert to DR's address");
-    check_eq((e0->cpu.PSR & PSR_D) != 0, 0u,
+    check_eq((e0->cpu->PSR & PSR_D) != 0, 0u,
              "but the D bit is STILL cleared: 6.10 calls it 'reset by the next "
              "instruction', so a direct instruction consumes it by ignoring it -- "
              "which is what stops it latching on to the instruction after that");
@@ -8168,11 +8168,11 @@ static void test_esex_and_the_d_bit(void)
     {
         const uint32_t CELLB = BASE + 0x50;
         system_t *f0 = make_system();
-        f0->cpu.DR    = BASE + 0x18;
-        f0->cpu.DR_HI = CELLB;
-        f0->cpu.ACC   = 0x3C3C3C3Cu;
-        f0->cpu.SSR   = 0;
-        f0->cpu.PSR  |= PSR_D;               /* D armed */
+        f0->cpu->DR    = BASE + 0x18;
+        f0->cpu->DR_HI = CELLB;
+        f0->cpu->ACC   = 0x3C3C3C3Cu;
+        f0->cpu->SSR   = 0;
+        f0->cpu->PSR  |= PSR_D;               /* D armed */
         cpu_set_acr(f0, ACR_RING_KERNEL);     /* 3.5.1: line 3 is writable at PRIV */
         img_grant_write(f0);                    /* PRIV + ISR + DGW */
         RUN_IN(f0, ISW(OP_ST, 3));
@@ -8181,7 +8181,7 @@ static void test_esex_and_the_d_bit(void)
         check_eq(mem_read32_phys(f0, CELLB), 0u,
                  "and in particular not to DR_HI -- which is what a D-bit "
                  "substitution applied to this form would do");
-        check_eq(mem_read32_phys(f0, f0->cpu.DR + 4), 0u,
+        check_eq(mem_read32_phys(f0, f0->cpu->DR + 4), 0u,
                  "and it reads no pointer word from DR, because N is the location");
     }
     #undef ISW
@@ -8190,11 +8190,11 @@ static void test_esex_and_the_d_bit(void)
     system_t *d0 = make_system();
     PAIR_SETUP(d0, 1);   /* the ADDRESS word at PTR+4 is the one these forms read */
     mem_write32_phys(d0, DECOY, 0x33333333u); mem_write32_phys(d0, REAL, 0x44444444u);
-    d0->cpu.ACC = 0xAAAAAAAAu;
+    d0->cpu->ACC = 0xAAAAAAAAu;
     RUN_IN(d0, IND(OP_ST));
     check_eq(mem_read32_phys(d0, REAL), 0xAAAAAAAAu, "first indirect store, D bit armed: DR's address");
     mem_write32_phys(d0, DECOY, 0x55555555u);
-    d0->cpu.ACC = 0xBBBBBBBBu;
+    d0->cpu->ACC = 0xBBBBBBBBu;
     RUN_IN(d0, IND(OP_ST));
     check_eq(mem_read32_phys(d0, DECOY), 0xBBBBBBBBu,
              "SECOND indirect store with no D bit: back to the descriptor in store "
@@ -8236,13 +8236,13 @@ static void test_image_store(void)
     /* ---- reads need no permission, and name the right register ---- */
     /* PSR is seeded with PRIV (bit 13) ALREADY CLEAR, because the reads below run
      * at PRIV = 0 and the expected value must be the stored one. */
-    sys->cpu.PSR = 0x11110222u; sys->cpu.SSR = 0x33334444u;
-    sys->cpu.IT  = 0x55556666u; sys->cpu.IC  = 0x77778888u;
-    sys->cpu.LNB = 0x9999AAAAu; sys->cpu.PC  = 0xBBBBCCCCu;
-    sys->cpu.SF  = 0xDDDDeeeeu; sys->cpu.CTB = 0x01020304u;
-    sys->cpu.XNB = 0x05060708u; sys->cpu.B   = 0x090A0B0Cu;
-    sys->cpu.DR  = 0x0D0E0F10u; sys->cpu.DR_HI = 0x11121314u;
-    sys->cpu.ACC = 0x191A1B1Cu; sys->cpu.ACC_HI = 0x15161718u;  /* ACC is the HIGH (more significant) half */
+    sys->cpu->PSR = 0x11110222u; sys->cpu->SSR = 0x33334444u;
+    sys->cpu->IT  = 0x55556666u; sys->cpu->IC  = 0x77778888u;
+    sys->cpu->LNB = 0x9999AAAAu; sys->cpu->PC  = 0xBBBBCCCCu;
+    sys->cpu->SF  = 0xDDDDeeeeu; sys->cpu->CTB = 0x01020304u;
+    sys->cpu->XNB = 0x05060708u; sys->cpu->B   = 0x090A0B0Cu;
+    sys->cpu->DR  = 0x0D0E0F10u; sys->cpu->DR_HI = 0x11121314u;
+    sys->cpu->ACC = 0x191A1B1Cu; sys->cpu->ACC_HI = 0x15161718u;  /* ACC is the HIGH (more significant) half */
     const struct { uint32_t line, val; const char *what; } rd[] = {
         { 0,  0x9999AAAAu, "line 0  SSN/LNB" }, { 1,  0x11110222u, "line 1  PSR"  },
         { 2,  0xBBBBCCCCu, "line 2  PC"      }, { 3,  0x33334444u, "line 3  SSR"  },
@@ -8264,57 +8264,57 @@ static void test_image_store(void)
     }
 
     /* ---- the faults 3.4 names ---- */
-    uint32_t d0 = sys->cpu.trap_depth;
+    uint32_t d0 = sys->cpu->trap_depth;
     v = 0;
     check(!cpu_image_store_read(sys, LN | 17u, &v),
           "line 17 does not exist -- 3.5.1 lists 0-16");
-    check(sys->cpu.trap_depth == d0 + 1u,
+    check(sys->cpu->trap_depth == d0 + 1u,
           "and a NON EXISTENT LOCATION is a program error interrupt (3.4), not a "
           "silent zero");
-    sys->cpu.trap_depth = 0; sys->cpu.halted = false;
-    d0 = sys->cpu.trap_depth;
+    sys->cpu->trap_depth = 0; sys->cpu->halted = false;
+    d0 = sys->cpu->trap_depth;
     check(!cpu_image_store_read(sys, LN | 3u | (1u << 16), &v),
           "bits 3-15 are reserved and must be zero");
-    check_eq(sys->cpu.trap_depth, d0 + 1u, "so a non-zero reserved field faults too");
-    sys->cpu.trap_depth = 0; sys->cpu.halted = false;
-    d0 = sys->cpu.trap_depth;
+    check_eq(sys->cpu->trap_depth, d0 + 1u, "so a non-zero reserved field faults too");
+    sys->cpu->trap_depth = 0; sys->cpu->halted = false;
+    d0 = sys->cpu->trap_depth;
     /* Block number is PSD bits 0-2, i.e. C bits 29-31, so block 1 is 1u << 29. */
     check(!cpu_image_store_read(sys, LN | (1u << 29) | 3u, &v),
           "block 1 is reserved (3.3.3) and is not implemented here");
-    check_eq(sys->cpu.trap_depth, d0 + 1u, "and reading it is a program error");
-    sys->cpu.trap_depth = 0; sys->cpu.halted = false;
-    d0 = sys->cpu.trap_depth;
+    check_eq(sys->cpu->trap_depth, d0 + 1u, "and reading it is a program error");
+    sys->cpu->trap_depth = 0; sys->cpu->halted = false;
+    d0 = sys->cpu->trap_depth;
     check(!cpu_image_store_read(sys, LN | (1u << 8) | 3u, &v),
           "sub-block 1 of block 0 is not this machine's layout");
-    check_eq(sys->cpu.trap_depth, d0 + 1u, "and faults as well");
-    sys->cpu.trap_depth = 0; sys->cpu.halted = false;
+    check_eq(sys->cpu->trap_depth, d0 + 1u, "and faults as well");
+    sys->cpu->trap_depth = 0; sys->cpu->halted = false;
 
     /* ---- writes: privilege is the gate, and it is PSR bit 13 ---- */
     img_revoke_write(sys);
     /* Revoking clears the two gate bits (C bits 23-24), so the seed to compare a
      * refused write against is the post-revoke value, not the seed above. */
     uint32_t ssr_before = cpu_get_ssr(sys);
-    d0 = sys->cpu.trap_depth;
+    d0 = sys->cpu->trap_depth;
     check(!cpu_image_store_write(sys, LN | 3u, 0xDEADBEEFu),
           "writing SSR with PRIV, ISR and DGW all clear is refused");
-    check_eq(sys->cpu.trap_depth, d0 + 1u,
+    check_eq(sys->cpu->trap_depth, d0 + 1u,
              "and is a program error: 3.5.1 gives line 3 'write privilege as for "
              "PSR', and 3.4 says wrong privilege leads to a program error");
     check_eq(cpu_get_ssr(sys), ssr_before, "and SSR is unchanged");
-    sys->cpu.trap_depth = 0; sys->cpu.halted = false;
+    sys->cpu->trap_depth = 0; sys->cpu->halted = false;
 
     /* Bits 14 and 15 are OV and E, NOT part of PRIV.  A mask of 0x7 would read them
      * as privilege, so a pattern with PRIV clear but those bits set must still be
      * REFUSED -- that is the whole content of the one-bit correction. */
-    sys->cpu.PSR |= PSR_OV | PSR_EMULATE;
-    d0 = sys->cpu.trap_depth;
+    sys->cpu->PSR |= PSR_OV | PSR_EMULATE;
+    d0 = sys->cpu->trap_depth;
     check(!cpu_image_store_write(sys, LN | 3u, 0xDEADBEEFu),
           "bits 14 and 15 set with PRIV clear is STILL refused: PRIV is PSR bit 13 "
           "ALONE (PSD 3.2.2 and 3.4), so a three-bit mask reading those bits as "
           "privilege would let any program write SSR");
-    check_eq(sys->cpu.trap_depth, d0 + 1u, "and it is a program error");
+    check_eq(sys->cpu->trap_depth, d0 + 1u, "and it is a program error");
     check_eq(cpu_get_ssr(sys), ssr_before, "with SSR unchanged");
-    sys->cpu.trap_depth = 0; sys->cpu.halted = false;
+    sys->cpu->trap_depth = 0; sys->cpu->halted = false;
 
     img_grant_write(sys);
     /* A value with ISR and DGW both CLEAR (C bits 23 and 24), so the next
@@ -8326,32 +8326,32 @@ static void test_image_store(void)
      * permitted it are gone -- which is a register doing what a register does, and
      * it means 9.1's gate is on the CURRENT SSR.  Re-grant rather than treat the
      * loss as a failure. */
-    check_eq((sys->cpu.SSR & (SSR_ISR | SSR_DGW)), 0u,
+    check_eq((sys->cpu->SSR & (SSR_ISR | SSR_DGW)), 0u,
              "writing SSR replaced it, so the ISR and DGW that permitted the write "
              "are gone");
     img_grant_write(sys);
 
     /* ---- access class: the same privilege that writes line 3 cannot write line 0 ---- */
-    sys->cpu.LNB = 0x9999AAAAu;
-    d0 = sys->cpu.trap_depth;
+    sys->cpu->LNB = 0x9999AAAAu;
+    d0 = sys->cpu->trap_depth;
     check(!cpu_image_store_write(sys, LN | 0u, 0u),
           "line 0 is READ ONLY in 3.5.1, so writing it is refused even at PRIV 1");
-    check_eq(sys->cpu.trap_depth, d0 + 1u, "and is a program error ('write to read only')");
+    check_eq(sys->cpu->trap_depth, d0 + 1u, "and is a program error ('write to read only')");
     /* No check that LNB still reads 0x9999AAAA here: taking the program error pushes
      * a trap frame, and that moves LNB and SF by design.  Asserting the register
      * survived would be asserting that the trap did not happen. */
-    sys->cpu.trap_depth = 0; sys->cpu.halted = false;
+    sys->cpu->trap_depth = 0; sys->cpu->halted = false;
 
     /* ---- the other read/write lines ---- */
     check(cpu_image_store_write(sys, LN | 5u, 0x1234u), "line 5 (IT) is writable");
-    check_eq(sys->cpu.IT, 0x1234u, "and IT holds it");
+    check_eq(sys->cpu->IT, 0x1234u, "and IT holds it");
     check(cpu_image_store_write(sys, LN | 6u, 0x5678u), "line 6 (IC) is writable");
-    check_eq(sys->cpu.IC, 0x5678u, "and IC holds it");
+    check_eq(sys->cpu->IC, 0x5678u, "and IC holds it");
     img_grant_write(sys);   /* writing PSR below replaces it again */
     /* Line 1 is PSR, and writing it changes the privilege that got us here. */
     check(cpu_image_store_write(sys, LN | 1u, 0x00002000u),
           "line 1 (PSR) is writable at PRIV 1");
-    check_eq(sys->cpu.PSR, 0x00002000u, "and PSR now holds it -- PRIV cleared with it");
+    check_eq(sys->cpu->PSR, 0x00002000u, "and PSR now holds it -- PRIV cleared with it");
     free_system(sys);
 }
 /* SHS (CC) -- Order Code 9.29, ocp.pdf p131.
@@ -8376,22 +8376,22 @@ static void test_shs(void)
     const uint32_t CODE = 0x00006000;
     #define FW(code, n) ((((uint32_t)(code) >> 1) << 25 | (3u << 23)) \
                           | ((uint32_t)(n) & 0x3FFFFu))
-    #define STEP(w) do { sys->cpu.PC = CODE; mem_write32_phys(sys, CODE, (w)); \
+    #define STEP(w) do { sys->cpu->PC = CODE; mem_write32_phys(sys, CODE, (w)); \
                         cpu_step(sys); } while (0)
 
     /* ---- ACS = 32: "the instructions are identical" ---- */
     cpu_set_acs(sys, 1);
-    sys->cpu.ACC = 0x12345678u;
+    sys->cpu->ACC = 0x12345678u;
     STEP(FW(OP_SHS, 4));
-    check_eq(sys->cpu.ACC, 0x23456780u, "SHS by 4 at ACS = 32 shifts left, as 9.26 does");
-    sys->cpu.ACC = 0x12345678u;
+    check_eq(sys->cpu->ACC, 0x23456780u, "SHS by 4 at ACS = 32 shifts left, as 9.26 does");
+    sys->cpu->ACC = 0x12345678u;
     STEP(FW(OP_SHS, 0x7Cu));                       /* -4 */
-    check_eq(sys->cpu.ACC, 0x01234567u,
+    check_eq(sys->cpu->ACC, 0x01234567u,
              "and -4 in the low SEVEN bits, signed at bit 6, shifts RIGHT -- the "
              "same field 9.26 reads, which is what 'in exactly the same way' means");
-    sys->cpu.ACC = 0x00000001u;
+    sys->cpu->ACC = 0x00000001u;
     STEP(FW(OP_SHS, 40));
-    check_eq(sys->cpu.ACC, 0u,
+    check_eq(sys->cpu->ACC, 0u,
              "a 40-place shift exceeds the 32 bits SHS moves, so it empties them -- "
              "9.29 inserts zeros and does not wrap");
 
@@ -8400,40 +8400,40 @@ static void test_shs(void)
     /* ACC is the MORE significant word in this convention (as LSD/ST/descriptors use it);
      * ACC_HI is the LEAST significant one, and that is the half SHS moves. */
     const uint32_t HI = 0x89ABCDEFu;
-    sys->cpu.ACC_HI = 0x12345678u; sys->cpu.ACC = HI;
+    sys->cpu->ACC_HI = 0x12345678u; sys->cpu->ACC = HI;
     STEP(FW(OP_SHS, 4));
-    check_eq(sys->cpu.ACC_HI, 0x23456780u, "the low 32 bits shift");
-    check_eq(sys->cpu.ACC, HI,
+    check_eq(sys->cpu->ACC_HI, 0x23456780u, "the low 32 bits shift");
+    check_eq(sys->cpu->ACC, HI,
              "and the MORE SIGNIFICANT 32 BITS ARE UNALTERED -- 9.29 says so, and it "
              "is the only difference from USH, which would have moved them");
-    sys->cpu.ACC_HI = 0x12345678u; sys->cpu.ACC = HI;
+    sys->cpu->ACC_HI = 0x12345678u; sys->cpu->ACC = HI;
     STEP(FW(OP_SHS, 0x7Cu));                       /* -4 */
-    check_eq(sys->cpu.ACC_HI, 0x01234567u, "a right shift moves the low half");
-    check_eq(sys->cpu.ACC, HI, "and still leaves the high half alone");
+    check_eq(sys->cpu->ACC_HI, 0x01234567u, "a right shift moves the low half");
+    check_eq(sys->cpu->ACC, HI, "and still leaves the high half alone");
     /* A count past 31 clears the LOW half only -- the high half is not touched even
      * when the shift would have consumed it. */
-    sys->cpu.ACC_HI = 0x12345678u; sys->cpu.ACC = HI;
+    sys->cpu->ACC_HI = 0x12345678u; sys->cpu->ACC = HI;
     STEP(FW(OP_SHS, 40));
-    check_eq(sys->cpu.ACC_HI, 0u, "a 40-place shift clears the 32 bits it shifts");
-    check_eq(sys->cpu.ACC, HI, "and leaves the other 32 exactly as they were");
+    check_eq(sys->cpu->ACC_HI, 0u, "a 40-place shift clears the 32 bits it shifts");
+    check_eq(sys->cpu->ACC, HI, "and leaves the other 32 exactly as they were");
 
     /* ---- OV cleared, CC unaltered ---- */
-    sys->cpu.ACC_HI = 0x00000001u; sys->cpu.ACC = HI;
-    sys->cpu.PSR |= PSR_OV; sys->cpu.cc = 0x2;
+    sys->cpu->ACC_HI = 0x00000001u; sys->cpu->ACC = HI;
+    sys->cpu->PSR |= PSR_OV; sys->cpu->cc = 0x2;
     STEP(FW(OP_SHS, 8));
-    check_eq((sys->cpu.PSR & PSR_OV) != 0, 0u, "SHS clears OV -- 9.29");
-    check_eq(sys->cpu.cc, 0x2u,
+    check_eq((sys->cpu->PSR & PSR_OV) != 0, 0u, "SHS clears OV -- 9.29");
+    check_eq(sys->cpu->cc, 0x2u,
              "and leaves CC UNALTERED, which 9.26's own USH sheet confirms is right "
              "for a binary shift");
 
     /* ---- ACS = 128 is the listed program error ---- */
     cpu_set_acs(sys, 3);                        /* ACS = 3, via the accessor */
-    sys->cpu.ACC = 0x00000001u; sys->cpu.ACC_HI = 0u;
-    uint32_t d0 = sys->cpu.trap_depth;
+    sys->cpu->ACC = 0x00000001u; sys->cpu->ACC_HI = 0u;
+    uint32_t d0 = sys->cpu->trap_depth;
     STEP(FW(OP_SHS, 4));
-    check(sys->cpu.trap_depth == d0 + 1u,
+    check(sys->cpu->trap_depth == d0 + 1u,
           "ACS = 128 takes the program error 9.29 lists as 12.9/13.0");
-    check_eq(sys->cpu.ACC, 0x00000001u, "and ACC is unchanged");
+    check_eq(sys->cpu->ACC, 0x00000001u, "and ACC is unchanged");
     #undef FW
     #undef STEP
     free_system(sys);
@@ -8465,70 +8465,70 @@ static void test_ish(void)
     const uint32_t CODE = 0x00006000;
     #define FW(code, n) ((((uint32_t)(code) >> 1) << 25 | (3u << 23)) \
                           | ((uint32_t)(n) & 0x3FFFFu))
-    #define STEP(w) do { sys->cpu.PC = CODE; mem_write32_phys(sys, CODE, (w)); \
+    #define STEP(w) do { sys->cpu->PC = CODE; mem_write32_phys(sys, CODE, (w)); \
                         cpu_step(sys); } while (0)
 
     /* ---- the count range, at ACS = 64 where 40 and -64 do not exceed the width ---- */
     cpu_set_acs(sys, 2);
     /* ACC is the MORE significant word (as LSD/ST/descriptors use it); ACC_HI the less. */
-    sys->cpu.ACC_HI = 0x00000001u; sys->cpu.ACC = 0u;
+    sys->cpu->ACC_HI = 0x00000001u; sys->cpu->ACC = 0u;
     STEP(FW(OP_ISH, 40));
-    check_eq((uint64_t)sys->cpu.ACC << 32 | sys->cpu.ACC_HI, 0x0000010000000000ull,
+    check_eq((uint64_t)sys->cpu->ACC << 32 | sys->cpu->ACC_HI, 0x0000010000000000ull,
              "ISH by 40 at ACS = 64: the count reaches 40, which a 5-bit mask could "
              "not express, and it moves bits across the whole 64-bit register");
-    sys->cpu.ACC_HI = 0x89ABCDEFu; sys->cpu.ACC = 0x01234567u;
+    sys->cpu->ACC_HI = 0x89ABCDEFu; sys->cpu->ACC = 0x01234567u;
     STEP(FW(OP_ISH, 4));
-    check_eq((uint64_t)sys->cpu.ACC << 32 | sys->cpu.ACC_HI, 0x123456789ABCDEF0ull,
+    check_eq((uint64_t)sys->cpu->ACC << 32 | sys->cpu->ACC_HI, 0x123456789ABCDEF0ull,
              "a left shift at ACS = 64 carries out of ACC_HI into ACC -- the handler "
              "used to leave the other word alone at every width");
-    sys->cpu.ACC_HI = 0x89ABCDEFu; sys->cpu.ACC = 0x01234567u;
+    sys->cpu->ACC_HI = 0x89ABCDEFu; sys->cpu->ACC = 0x01234567u;
     STEP(FW(OP_ISH, 0x7Cu));                          /* -4 */
-    check_eq((uint64_t)sys->cpu.ACC << 32 | sys->cpu.ACC_HI, 0x00123456789ABCDEull,
+    check_eq((uint64_t)sys->cpu->ACC << 32 | sys->cpu->ACC_HI, 0x00123456789ABCDEull,
              "a right shift brings bits back from ACC, and the bits shifted off are lost");
     /* 9.15's "bit 0" left unchanged is the SIGN: bit 0 is the most significant (PSD 2.3(d)). */
-    sys->cpu.ACC_HI = 0x00000001u; sys->cpu.ACC = 0x80000000u;
+    sys->cpu->ACC_HI = 0x00000001u; sys->cpu->ACC = 0x80000000u;
     STEP(FW(OP_ISH, 0x7Cu));                          /* -4 */
-    check_eq((uint64_t)sys->cpu.ACC << 32 | sys->cpu.ACC_HI, 0xF800000000000000ull,
+    check_eq((uint64_t)sys->cpu->ACC << 32 | sys->cpu->ACC_HI, 0xF800000000000000ull,
              "an arithmetic right shift propagates the sign and does not keep the low bit");
 
     /* ---- the sign source: 0x80000000 at ACS = 32 must shift ARITHMETICALLY ---- */
     cpu_set_acs(sys, 1);
-    sys->cpu.ACC = 0x80000000u;
+    sys->cpu->ACC = 0x80000000u;
     STEP(FW(OP_ISH, 0x7Fu));                          /* -1 */
-    check_eq(sys->cpu.ACC, 0xC0000000u,
+    check_eq(sys->cpu->ACC, 0xC0000000u,
              "an arithmetic shift right at ACS = 32 keeps the sign.  The 64-bit "
              "container ZERO-EXTENDS at this width, so casting the container to "
              "int64_t and shifting would be a LOGICAL shift and give 0x40000000");
-    sys->cpu.ACC = 0x80000000u;
+    sys->cpu->ACC = 0x80000000u;
     STEP(FW(OP_ISH, 0x7Eu));                          /* -2 */
-    check_eq(sys->cpu.ACC, 0xE0000000u, "and by two places as well");
+    check_eq(sys->cpu->ACC, 0xE0000000u, "and by two places as well");
 
     /* ---- a shift past the width ---- */
-    sys->cpu.ACC = 0x12345678u;
+    sys->cpu->ACC = 0x12345678u;
     STEP(FW(OP_ISH, 40));
-    check_eq(sys->cpu.ACC, 0u,
+    check_eq(sys->cpu->ACC, 0u,
              "a left shift of 40 on a 32-bit register empties it -- 9.15 does not "
              "wrap, and `v << 40` is undefined in C");
-    sys->cpu.ACC = 0x92345678u;                        /* negative */
+    sys->cpu->ACC = 0x92345678u;                        /* negative */
     /* -36 as a SEVEN-bit two's complement is 0x5C.  Not 0x7C: 0x7C already has bit 6
      * set and so reads as -4, which is inside the width and shifts nothing out. */
     STEP(FW(OP_ISH, 0x5Cu));                            /* -36, more than 32 */
-    check_eq(sys->cpu.ACC, 0xFFFFFFFFu,
+    check_eq(sys->cpu->ACC, 0xFFFFFFFFu,
              "and a right shift past the width FILLS WITH THE SIGN, because 9.15 "
              "propagates it rather than inserting zeros");
-    sys->cpu.ACC = 0x12345678u;                        /* positive */
+    sys->cpu->ACC = 0x12345678u;                        /* positive */
     STEP(FW(OP_ISH, 0x5Cu));
-    check_eq(sys->cpu.ACC, 0u,
+    check_eq(sys->cpu->ACC, 0u,
              "a positive value right-shifted past the width fills with zeros instead");
 
     /* ---- ACS = 128 ---- */
     cpu_set_acs(sys, 3);
-    sys->cpu.ACC = 0x12345678u;
-    uint32_t d0 = sys->cpu.trap_depth;
+    sys->cpu->ACC = 0x12345678u;
+    uint32_t d0 = sys->cpu->trap_depth;
     STEP(FW(OP_ISH, 4));
-    check(sys->cpu.trap_depth == d0 + 1u,
+    check(sys->cpu->trap_depth == d0 + 1u,
           "ACS = 128 takes the program error 9.15 lists as 12.9/13.0");
-    check_eq(sys->cpu.ACC, 0x12345678u, "and ACC is unchanged");
+    check_eq(sys->cpu->ACC, 0x12345678u, "and ACC is unchanged");
     #undef FW
     #undef STEP
     free_system(sys);
@@ -8573,19 +8573,19 @@ static void test_shz(void)
     const uint32_t CODE = 0x00006000, BASE = 0x00002000, CELL = BASE + 4;
     #define LW(op, n) ((((uint32_t)(op) >> 1) << 25) | (3u << 23) \
                         | (0u << 21) | (2u << 18) | ((((uint32_t)(n) & 0x3FFFFu))>>2))
-    #define STEP(w) do { sys->cpu.LNB = BASE; sys->cpu.PC = CODE;     \
+    #define STEP(w) do { sys->cpu->LNB = BASE; sys->cpu->PC = CODE;     \
                          mem_write32_phys(sys, CODE, (w));          \
                          cpu_step(sys); } while (0)
 
     /* ---- it stores the count ---- */
     cpu_set_acs(sys, 1);
     mem_write32_phys(sys, CELL, 0xDEADBEEFu);
-    sys->cpu.ACC = 0x00000010u;                 /* bit 4 set: four shifts to reach 0 */
+    sys->cpu->ACC = 0x00000010u;                 /* bit 4 set: four shifts to reach 0 */
     STEP(LW(OP_SHZ, 4));
     check_eq(mem_read32_phys(sys, CELL), 27u,
              "SHZ stores the NUMBER OF PLACES SHIFTED in the operand location -- bit 0 is the MOST significant "
              "bit, so 0x10 has 27 leading zeros, and the cell that held 0xDEADBEEF holds 27");
-    check_eq(sys->cpu.ACC, 0x80000000u,
+    check_eq(sys->cpu->ACC, 0x80000000u,
              "and ACC ends normalised, with bit 0 (the MS bit) set: 0x10 shifted left 27 places");
     check(mem_read32_phys(sys, CELL) != 0xDEADBEEFu,
          "SANITY: the cell was pre-loaded with a distinctive value, so a handler that "
@@ -8593,43 +8593,43 @@ static void test_shz(void)
 
     /* ---- a zero accumulator: no shift, and a zero stored ---- */
     mem_write32_phys(sys, CELL, 0xAAAAAAAAu);
-    sys->cpu.ACC = 0u;
+    sys->cpu->ACC = 0u;
     STEP(LW(OP_SHZ, 4));
     check_eq(mem_read32_phys(sys, CELL), 0u,
              "SHZ on a zero accumulator stores a ZERO and shifts nothing -- 9.30's "
              "second sentence, and also what stops the loop running away");
-    check_eq(sys->cpu.ACC, 0u, "and ACC is still zero");
+    check_eq(sys->cpu->ACC, 0u, "and ACC is still zero");
 
     /* ---- bit 0 already set: zero places, not one ---- */
     mem_write32_phys(sys, CELL, 0xAAAAAAAAu);
-    sys->cpu.ACC = 0x80000000u;
+    sys->cpu->ACC = 0x80000000u;
     STEP(LW(OP_SHZ, 4));
     check_eq(mem_read32_phys(sys, CELL), 0u,
              "SANITY: an accumulator whose bit 0 (MS bit) is ALREADY 1 needs no shift, so the "
              "count is 0 -- a handler that shifts before testing stores 1 here");
-    check_eq(sys->cpu.ACC, 0x80000000u, "and ACC is unchanged");
+    check_eq(sys->cpu->ACC, 0x80000000u, "and ACC is unchanged");
 
     /* ---- a long run, and the 32-bit bound ---- */
-    sys->cpu.ACC = 0x00000001u;                 /* only the LS bit set: 31 shifts */
+    sys->cpu->ACC = 0x00000001u;                 /* only the LS bit set: 31 shifts */
     mem_write32_phys(sys, CELL, 0xAAAAAAAAu);
     STEP(LW(OP_SHZ, 4));
     check_eq(mem_read32_phys(sys, CELL), 31u,
              "0x80000000 takes exactly 31 shifts at ACS = 32 -- the loop is bounded "
              "by the width and does not run past it");
-    check_eq(sys->cpu.ACC, 0x80000000u, "and lands on 0x80000000");
+    check_eq(sys->cpu->ACC, 0x80000000u, "and lands on 0x80000000");
 
     /* ---- ACS = 64: a 64-bit run, and the high half participates ----
      * ACC is the MORE significant word (as LSD/ST/descriptors use it); ACC_HI the less. */
     cpu_set_acs(sys, 2);
-    sys->cpu.ACC_HI = 0x00000000u; sys->cpu.ACC = 0x00000001u;
+    sys->cpu->ACC_HI = 0x00000000u; sys->cpu->ACC = 0x00000001u;
     mem_write32_phys(sys, CELL, 0xAAAAAAAAu);
     STEP(LW(OP_SHZ, 4));
     check_eq(mem_read32_phys(sys, CELL), 31u,
              "at ACS = 64 a value with only bit 32 (from the LS end) set takes 31 shifts, so the bound "
              "follows the ACCUMULATOR width and not the 32-bit count field");
-    check_eq((uint64_t)sys->cpu.ACC << 32 | sys->cpu.ACC_HI, 0x8000000000000000ull,
+    check_eq((uint64_t)sys->cpu->ACC << 32 | sys->cpu->ACC_HI, 0x8000000000000000ull,
              "and ACC ends at the MS bit across the whole 64-bit register");
-    sys->cpu.ACC_HI = 0x00000000u; sys->cpu.ACC = 0x00000008u;
+    sys->cpu->ACC_HI = 0x00000000u; sys->cpu->ACC = 0x00000008u;
     mem_write32_phys(sys, CELL, 0xAAAAAAAAu);
     STEP(LW(OP_SHZ, 4));
     check_eq(mem_read32_phys(sys, CELL), 28u,
@@ -8638,20 +8638,20 @@ static void test_shz(void)
 
     /* ---- OV cleared, CC unaltered ---- */
     cpu_set_acs(sys, 1);
-    sys->cpu.ACC = 0x000000F0u;
-    sys->cpu.PSR |= PSR_OV; sys->cpu.cc = 0x3;
+    sys->cpu->ACC = 0x000000F0u;
+    sys->cpu->PSR |= PSR_OV; sys->cpu->cc = 0x3;
     mem_write32_phys(sys, CELL, 0u);
     STEP(LW(OP_SHZ, 4));
-    check_eq((sys->cpu.PSR & PSR_OV) != 0, 0u, "SHZ clears OV -- 9.30");
-    check_eq(sys->cpu.cc, 0x3u, "and leaves CC unaltered, like 9.26 and 9.29");
+    check_eq((sys->cpu->PSR & PSR_OV) != 0, 0u, "SHZ clears OV -- 9.30");
+    check_eq(sys->cpu->cc, 0x3u, "and leaves CC unaltered, like 9.26 and 9.29");
 
     /* ---- ACS = 128 ---- */
     cpu_set_acs(sys, 3);
-    sys->cpu.ACC = 0x00000010u;
+    sys->cpu->ACC = 0x00000010u;
     mem_write32_phys(sys, CELL, 0xAAAAAAAAu);
-    uint32_t d0 = sys->cpu.trap_depth;
+    uint32_t d0 = sys->cpu->trap_depth;
     STEP(LW(OP_SHZ, 4));
-    check(sys->cpu.trap_depth == d0 + 1u, "ACS = 128 takes the program error");
+    check(sys->cpu->trap_depth == d0 + 1u, "ACS = 128 takes the program error");
     check_eq(mem_read32_phys(sys, CELL), 0xAAAAAAAAu, "and nothing is stored");
     #undef LW
     #undef STEP
@@ -8683,7 +8683,7 @@ static void test_indirect_forms_read_the_address_word(void)
      * with n = 0 so the operand word sits at XNB + 0. */
     #define IX(op, n) ((((uint32_t)(op) >> 1) << 25) | (3u << 23) \
                         | (2u << 21) | (3u << 18) | ((((uint32_t)(n) & 0x3FFFFu))>>2))
-    #define STEP(w) do { sys->cpu.XNB = BASE; sys->cpu.PC = CODE;      \
+    #define STEP(w) do { sys->cpu->XNB = BASE; sys->cpu->PC = CODE;      \
                          mem_write32_phys(sys, CODE, (w));          \
                          cpu_step(sys); } while (0)
 
@@ -8695,7 +8695,7 @@ static void test_indirect_forms_read_the_address_word(void)
 
     /* ST rather than LD, so the observable is the ADDRESS itself: LD 78 loads a
      * descriptor into DR, which would only show the address indirectly. */
-    sys->cpu.ACC = 0xC0FFEE11u; sys->cpu.ACC_HI = 0u; sys->cpu.DR = 0u; sys->cpu.DR_HI = 0u;
+    sys->cpu->ACC = 0xC0FFEE11u; sys->cpu->ACC_HI = 0u; sys->cpu->DR = 0u; sys->cpu->DR_HI = 0u;
     mem_write32_phys(sys, DATA, 0u);
     STEP(IX(OP_ST, 0));
     check_eq(mem_read32_phys(sys, DATA), 0xC0FFEE11u,
@@ -8779,12 +8779,12 @@ static void test_st_through_byte_descriptor_stores_one_byte(void)
      * below would be suppressed before it ever reached the byte-width path this
      * test is about.  (BCI is deliberately NOT set: that would inhibit the very
      * rule the descriptor has to satisfy.) */
-    sys->cpu.DR    = ED(0x00100018u);        /* byte vector, bound 0x10 */
-    sys->cpu.DR_HI = BASE;
+    sys->cpu->DR    = ED(0x00100018u);        /* byte vector, bound 0x10 */
+    sys->cpu->DR_HI = BASE;
     mem_write32_phys(sys, BASE, 0x11223344u);
     mem_write32_phys(sys, BASE + 4, 0x55667788u);
-    sys->cpu.ACC = 0xFF000000u;
-    sys->cpu.PC = CODE; mem_write32_phys(sys, CODE, DRB(OP_ST, 3)); cpu_step(sys);
+    sys->cpu->ACC = 0xFF000000u;
+    sys->cpu->PC = CODE; mem_write32_phys(sys, CODE, DRB(OP_ST, 3)); cpu_step(sys);
     check_eq(mem_read32_phys(sys, BASE), 0x112233FFu, "ST (DR+3) through a byte descriptor stores one byte");
     check_eq(mem_read32_phys(sys, BASE + 4), 0x55667788u, "...and leaves the following bytes alone");
     #undef DRB
@@ -8799,22 +8799,22 @@ static void test_operator_path_behaviours(void)
 
     /* 1. STUH %B parks the upper half in B (and halves ACS); LUH %B puts it back.  The 16-bit operand 0x9C is %B. */
     cpu_set_acs(sys, 2);
-    sys->cpu.ACC = 0x1800000Bu; sys->cpu.ACC_HI = 0x80C40240u; sys->cpu.B = 0u;
-    sys->cpu.PC = CODE; mem_write32_phys(sys, CODE, 0x4B9C0000u); cpu_step(sys);      /* STUH %B */
-    check_eq(sys->cpu.B, 0x1800000Bu, "STUH %B stores the upper half of ACC in B");
-    check_eq(sys->cpu.ACC, 0x80C40240u, "and the lower half becomes the 32-bit ACC");
+    sys->cpu->ACC = 0x1800000Bu; sys->cpu->ACC_HI = 0x80C40240u; sys->cpu->B = 0u;
+    sys->cpu->PC = CODE; mem_write32_phys(sys, CODE, 0x4B9C0000u); cpu_step(sys);      /* STUH %B */
+    check_eq(sys->cpu->B, 0x1800000Bu, "STUH %B stores the upper half of ACC in B");
+    check_eq(sys->cpu->ACC, 0x80C40240u, "and the lower half becomes the 32-bit ACC");
     check_eq(cpu_get_acs(sys), 1, "ACS is halved");
-    sys->cpu.PC = CODE; mem_write32_phys(sys, CODE, 0x6B9C0000u); cpu_step(sys);      /* LUH %B */
-    check_eq(sys->cpu.ACC, 0x1800000Bu, "LUH %B restores the upper half");
-    check_eq(sys->cpu.ACC_HI, 0x80C40240u, "above the preserved lower half");
+    sys->cpu->PC = CODE; mem_write32_phys(sys, CODE, 0x6B9C0000u); cpu_step(sys);      /* LUH %B */
+    check_eq(sys->cpu->ACC, 0x1800000Bu, "LUH %B restores the upper half");
+    check_eq(sys->cpu->ACC_HI, 0x80C40240u, "above the preserved lower half");
 
     /* 2. The 16-bit MV copies every bit and does not read B (mask and filler exist only in the 32-bit form). */
     cpu_set_acs(sys, 2);
     for (unsigned i = 0; i < 8; i++) { mem_write8_phys(sys, BASE + i, (uint8_t)(0xA0u + i)); mem_write8_phys(sys, BASE2 + i, 0x00u); }
-    sys->cpu.ACC = 0x18000008u; sys->cpu.ACC_HI = BASE;
-    sys->cpu.DR  = 0x18000008u; sys->cpu.DR_HI  = BASE2;
-    sys->cpu.B = 0x0000018Cu;                           /* a stale index: byte 1 is 0x01 */
-    sys->cpu.PC = CODE; mem_write32_phys(sys, CODE, 0xB2070000u); cpu_step(sys);      /* MV, 16-bit, L = 8 */
+    sys->cpu->ACC = 0x18000008u; sys->cpu->ACC_HI = BASE;
+    sys->cpu->DR  = 0x18000008u; sys->cpu->DR_HI  = BASE2;
+    sys->cpu->B = 0x0000018Cu;                           /* a stale index: byte 1 is 0x01 */
+    sys->cpu->PC = CODE; mem_write32_phys(sys, CODE, 0xB2070000u); cpu_step(sys);      /* MV, 16-bit, L = 8 */
     check_eq(mem_read8_phys(sys, BASE2 + 0), 0xA0u, "16-bit MV copies all 8 bits of the first byte (no mask from B)");
     check_eq(mem_read8_phys(sys, BASE2 + 7), 0xA7u, "and of the last");
 
@@ -8835,15 +8835,15 @@ static void test_imyd_is_signed(void)
     const uint32_t CODE = 0x00006000;
     #define RW(code, n) ((((uint32_t)(code) >> 1) << 25 | (3u << 23)) | ((uint32_t)(n) & 0x3FFFFu))
     cpu_set_acs(sys, 1);
-    sys->cpu.ACC = 0xFFFFFFFFu;                        /* -1 */
-    sys->cpu.PC = CODE; mem_write32_phys(sys, CODE, RW(OP_IMYD, 1)); cpu_step(sys);
-    check_eq(sys->cpu.ACC, 0xFFFFFFFFu, "IMYD: -1 * 1 has an all-ones upper word");
-    check_eq(sys->cpu.ACC_HI, 0xFFFFFFFFu, "and an all-ones lower word");
+    sys->cpu->ACC = 0xFFFFFFFFu;                        /* -1 */
+    sys->cpu->PC = CODE; mem_write32_phys(sys, CODE, RW(OP_IMYD, 1)); cpu_step(sys);
+    check_eq(sys->cpu->ACC, 0xFFFFFFFFu, "IMYD: -1 * 1 has an all-ones upper word");
+    check_eq(sys->cpu->ACC_HI, 0xFFFFFFFFu, "and an all-ones lower word");
     cpu_set_acs(sys, 1);
-    sys->cpu.ACC = 0x00010000u;                        /* 65536 * 65536 = 2^32 */
-    sys->cpu.PC = CODE; mem_write32_phys(sys, CODE, RW(OP_IMYD, 0x10000)); cpu_step(sys);
-    check_eq(sys->cpu.ACC, 1u, "IMYD: a positive product above 2^32 keeps its carry word");
-    check_eq(sys->cpu.ACC_HI, 0u, "and a zero low word");
+    sys->cpu->ACC = 0x00010000u;                        /* 65536 * 65536 = 2^32 */
+    sys->cpu->PC = CODE; mem_write32_phys(sys, CODE, RW(OP_IMYD, 0x10000)); cpu_step(sys);
+    check_eq(sys->cpu->ACC, 1u, "IMYD: a positive product above 2^32 keeps its carry word");
+    check_eq(sys->cpu->ACC_HI, 0u, "and a zero low word");
     #undef RW
     free_system(sys);
 }
@@ -8856,14 +8856,14 @@ static void test_imdv_64_bit_remainder_order(void)
     const uint32_t CODE = 0x00006000, STK = 0x00003000;
     #define RW(code, n) ((((uint32_t)(code) >> 1) << 25 | (3u << 23)) | ((uint32_t)(n) & 0x3FFFFu))
     cpu_set_acs(sys, 2);
-    sys->cpu.ACC = 0u; sys->cpu.ACC_HI = 3u * 86400u + 77u;     /* 259277 = 3 days + 77 s */
-    sys->cpu.SF = STK; sys->cpu.LNB = STK - 0x100u;
+    sys->cpu->ACC = 0u; sys->cpu->ACC_HI = 3u * 86400u + 77u;     /* 259277 = 3 days + 77 s */
+    sys->cpu->SF = STK; sys->cpu->LNB = STK - 0x100u;
     mem_write32_phys(sys, STK, 0xAAAAAAAAu); mem_write32_phys(sys, STK + 4u, 0xBBBBBBBBu);
-    sys->cpu.PC = CODE; mem_write32_phys(sys, CODE, RW(OP_IMDV, 86400)); cpu_step(sys);
-    check_eq(sys->cpu.ACC_HI, 3u, "IMDV: the quotient is 3");
+    sys->cpu->PC = CODE; mem_write32_phys(sys, CODE, RW(OP_IMDV, 86400)); cpu_step(sys);
+    check_eq(sys->cpu->ACC_HI, 3u, "IMDV: the quotient is 3");
     check_eq(mem_read32_phys(sys, STK), 0u, "the remainder's HIGH word is stacked first (lower address)");
     check_eq(mem_read32_phys(sys, STK + 4u), 77u, "and its LOW word last, where `LSS %TOS` finds it");
-    check_eq(sys->cpu.SF, STK + 8u, "SF advances by the two words of a 64-bit item");
+    check_eq(sys->cpu->SF, STK + 8u, "SF advances by the two words of a 64-bit item");
     #undef RW
     free_system(sys);
 }
@@ -8878,12 +8878,12 @@ static void test_swne_reference_byte_is_bs_low_byte(void)
     cpu_set_acs(sys, 1);
     const uint8_t text[8] = { 0x00, 0x30, 0x2F, 0x0A, 0x41, 0x00, 0x00, 0x00 };   /* NL at index 3 */
     for (uint32_t i = 0; i < 8; i++) mem_write8_phys(sys, TEXT + i, text[i]);
-    sys->cpu.DR = 0x18000008u; sys->cpu.DR_HI = TEXT;       /* byte vector, bound 8 */
-    sys->cpu.B  = 0x0000000Au;
-    sys->cpu.PC = CODE; mem_write32_phys(sys, CODE, 0xA3000000u);   /* SWNE, 16-bit form, L = bound */
+    sys->cpu->DR = 0x18000008u; sys->cpu->DR_HI = TEXT;       /* byte vector, bound 8 */
+    sys->cpu->B  = 0x0000000Au;
+    sys->cpu->PC = CODE; mem_write32_phys(sys, CODE, 0xA3000000u);   /* SWNE, 16-bit form, L = bound */
     cpu_step(sys);
-    check_eq(sys->cpu.DR_HI, TEXT + 3u, "SWNE with B = 0x0A stops ON the NL byte (not on the first zero)");
-    check_eq(sys->cpu.cc, 1u, "and reports the equal byte (CC = 1)");
+    check_eq(sys->cpu->DR_HI, TEXT + 3u, "SWNE with B = 0x0A stops ON the NL byte (not on the first zero)");
+    check_eq(sys->cpu->cc, 1u, "and reports the equal byte (CC = 1)");
     free_system(sys);
 }
 
@@ -8910,14 +8910,14 @@ static void test_gdc_interval_tick_is_a_peripheral_event(void)
     clock_set_period(sys, 1);
     clock_tick(sys);                      /* the counter runs down */
     check_eq(sys->img_b2_sac[0].periph_int, 0u, "no GDC tick before the period expires");
-    check_eq(sys->cpu.pending_interrupts, 0u, "and nothing is pending yet");
+    check_eq(sys->cpu->pending_interrupts, 0u, "and nothing is pending yet");
     clock_tick(sys);                      /* the period expires */
     check_eq(sys->img_b2_sac[0].periph_int & 0x80000000u, 0x80000000u,
              "the GDC tick sets the GPC port's SAC trunk-0 peripheral-interrupt flag");
     check_eq(sys->img_b2_sac[1].periph_int, 0u, "and names no trunk on the disc port");
-    check(sys->cpu.pending_interrupts & (1u << INT_PRIO_DISC_DMA),
+    check(sys->cpu->pending_interrupts & (1u << INT_PRIO_DISC_DMA),
           "the GDC tick raises the class-4 (peripheral) priority");
-    check(sys->cpu.pending_interrupts & (1u << INT_PRIO_TIMER),
+    check(sys->cpu->pending_interrupts & (1u << INT_PRIO_TIMER),
           "while the CPU interval timer is still raised as before (class 6)");
     free_system(sys);
 }
@@ -8976,11 +8976,11 @@ static void test_gpc_stream_request_model(void)
     check_eq(mem_read32_phys(sys, CA + 32u + 16u * 5u + 8u), 0x00400000u, "and answered with an abnormal termination");
 
     /* ---- the access gate: control/address need only PRIV, diagnostic registers need ISR and DGW ---- */
-    sys->cpu.SSR &= ~(uint32_t)(SSR_ISR | SSR_DGW);
+    sys->cpu->SSR &= ~(uint32_t)(SSR_ISR | SSR_DGW);
     check(cpu_image_store_write(sys, CTRL, 1u), "control register: PRIV alone suffices (GDC sets the flag with a bare SSR mask)");
-    uint32_t d0 = sys->cpu.trap_depth;
+    uint32_t d0 = sys->cpu->trap_depth;
     check(!cpu_image_store_write(sys, 0x40100E00u, 1u), "diagnostic data register: refused without ISR and DGW");
-    check(sys->cpu.trap_depth > d0, "and the refusal is a program error");
+    check(sys->cpu->trap_depth > d0, "and the refusal is a program error");
     free_system(sys);
 }
 
@@ -8994,13 +8994,13 @@ static void test_dr_n_modifies_dr_his_address_field(void)
     const uint32_t BASE_HI = BASE + 0x100, TYPE_LO = ED(0x00100028u);
     #define DRN(op, n) ((((uint32_t)(op) >> 1) << 25) | (3u << 23) \
                          | (1u << 21) | (0u << 18) | ((uint32_t)(n) & 0x3FFu))
-    #define STEP(w) do { sys->cpu.PC = CODE; mem_write32_phys(sys, CODE, (w)); \
+    #define STEP(w) do { sys->cpu->PC = CODE; mem_write32_phys(sys, CODE, (w)); \
                         cpu_step(sys); } while (0)
 
-    sys->cpu.DR    = TYPE_LO;          /* Type 0, size code 3: a small NUMBER */
-    sys->cpu.DR_HI = BASE_HI;         /* the descriptor's ADDRESS field */
-    sys->cpu.ACC   = 0x6E6E6E6Eu;
-    sys->cpu.PSR  |= PSR_D;            /* 6.10: the D bit is ignored for (DR N) */
+    sys->cpu->DR    = TYPE_LO;          /* Type 0, size code 3: a small NUMBER */
+    sys->cpu->DR_HI = BASE_HI;         /* the descriptor's ADDRESS field */
+    sys->cpu->ACC   = 0x6E6E6E6Eu;
+    sys->cpu->PSR  |= PSR_D;            /* 6.10: the D bit is ignored for (DR N) */
     const uint32_t want = BASE_HI + 4, wrong = TYPE_LO + 4;
     mem_write32_phys(sys, want, 0u);
     mem_write32_phys(sys, wrong, 0u);
@@ -9019,7 +9019,7 @@ static void test_dr_n_modifies_dr_his_address_field(void)
      * INSTRUCTION", unconditionally, so the per-instruction clear still runs.  Had
      * this witness asserted survival it would be asserting the stronger reading,
      * which the sheet does not state. */
-    check_eq((sys->cpu.PSR & PSR_D) != 0, 0u,
+    check_eq((sys->cpu->PSR & PSR_D) != 0, 0u,
              "and the D bit is cleared like any other instruction's, because 6.10 "
              "calls it 'reset by the NEXT INSTRUCTION' without condition -- it is "
              "IGNORED in the sense that it did not change which descriptor was "
@@ -9058,7 +9058,7 @@ static void test_store_to_image_store_location_b(void)
     /* k" = 0, k' = 3 -> `mn.GB N` = I.S. location B. */
     #define ISB(op) ((((uint32_t)(op) >> 1) << 25) | (3u << 23) \
                       | (3u << 21) | (0u << 18))
-    #define STEP(w) do { sys->cpu.LNB = BASE; sys->cpu.PC = CODE;      \
+    #define STEP(w) do { sys->cpu->LNB = BASE; sys->cpu->PC = CODE;      \
                          mem_write32_phys(sys, CODE, (w));          \
                          cpu_step(sys); } while (0)
     /* Block 0, sub-block 0, line n.  PSD 3.3.3 numbers its bits from the MSB, so
@@ -9069,14 +9069,14 @@ static void test_store_to_image_store_location_b(void)
 
     /* ---- a privileged store sets SSR[9]: ISO numeric mode ---- */
     img_grant_write(sys);                      /* PRIV + ISR + DGW */
-    sys->cpu.B   = LOC(3);                     /* SSR */
-    sys->cpu.ACC = SSR_ISO;
+    sys->cpu->B   = LOC(3);                     /* SSR */
+    sys->cpu->ACC = SSR_ISO;
     STEP(ISB(OP_ST));
-    check_eq(sys->cpu.SSR, SSR_ISO,
+    check_eq(sys->cpu->SSR, SSR_ISO,
              "ST to I.S. location B with B = 3 writes SSR -- the address a block-0 "
              "CPU register has under 3.3.3, whose line number is PSD bits 24-31, "
              "i.e. C bits 0-7");
-    check_eq(sys->cpu.SSR & SSR_ISO, SSR_ISO,
+    check_eq(sys->cpu->SSR & SSR_ISO, SSR_ISO,
              "so SSR[9], the ISO numeric mode bit 10.14's digit paths read, is now "
              "SET by an ordinary store -- which is what unblocks SUPK 94");
     /* And it is reachable by the N form too, which the mirrored parse made
@@ -9088,45 +9088,45 @@ static void test_store_to_image_store_location_b(void)
 
     /* ---- the register file is live, line by line ---- */
     img_grant_write(sys);   /* the SSR write above replaced SSR and cleared the gate */
-    sys->cpu.B = LOC(6); sys->cpu.ACC = 0xCAFEBABEu;      /* IC */
+    sys->cpu->B = LOC(6); sys->cpu->ACC = 0xCAFEBABEu;      /* IC */
     STEP(ISB(OP_ST));
-    check_eq(sys->cpu.IC, 0xCAFEBABEu, "line 6 is the instruction counter");
-    sys->cpu.B = LOC(5); sys->cpu.ACC = 0x0BADF00Du;      /* IT */
+    check_eq(sys->cpu->IC, 0xCAFEBABEu, "line 6 is the instruction counter");
+    sys->cpu->B = LOC(5); sys->cpu->ACC = 0x0BADF00Du;      /* IT */
     STEP(ISB(OP_ST));
-    check_eq(sys->cpu.IT, 0x0BADF00Du, "line 5 is the interval timer");
+    check_eq(sys->cpu->IT, 0x0BADF00Du, "line 5 is the interval timer");
     /* Line 10 is DR0, and 3.5.1 marks it READ ONLY -- so this is the read-only
      * refusal, checked below rather than duplicated here.  It is worth naming
      * because DR0 is the sort of line a program would assume it could set. */
-    sys->cpu.DR = ED(0x00000018u);
-    sys->cpu.B = LOC(10); sys->cpu.ACC = 0xDEADBEEFu;
-    sys->cpu.trap_depth = 0; sys->cpu.halted = false;
+    sys->cpu->DR = ED(0x00000018u);
+    sys->cpu->B = LOC(10); sys->cpu->ACC = 0xDEADBEEFu;
+    sys->cpu->trap_depth = 0; sys->cpu->halted = false;
     STEP(ISB(OP_ST));
-    check_eq(sys->cpu.DR, ED(0x00000018u),
+    check_eq(sys->cpu->DR, ED(0x00000018u),
              "line 10 is DR0 and 3.5.1 marks it READ ONLY, so the store leaves it "
              "alone");
 
     /* ---- 3.4's three refusals, on the same form ---- */
-    sys->cpu.SSR = 0u; img_revoke_write(sys);
-    sys->cpu.B = LOC(3); sys->cpu.ACC = SSR_ISO;
-    uint32_t d0 = sys->cpu.trap_depth;
+    sys->cpu->SSR = 0u; img_revoke_write(sys);
+    sys->cpu->B = LOC(3); sys->cpu->ACC = SSR_ISO;
+    uint32_t d0 = sys->cpu->trap_depth;
     STEP(ISB(OP_ST));
-    check(sys->cpu.trap_depth == d0 + 1u,
+    check(sys->cpu->trap_depth == d0 + 1u,
           "without PRIV the write is a program error -- 3.5.1 gives line 3 'write "
           "privilege as for PSR' and 3.4 makes wrong privilege a program error");
-    check_eq(sys->cpu.SSR, 0u, "and SSR is unchanged");
-    sys->cpu.trap_depth = 0; sys->cpu.halted = false;
+    check_eq(sys->cpu->SSR, 0u, "and SSR is unchanged");
+    sys->cpu->trap_depth = 0; sys->cpu->halted = false;
 
     img_grant_write(sys);
-    sys->cpu.B = LOC(17); sys->cpu.ACC = 0x11111111u;     /* 3.5.1 lists 0-16 */
-    d0 = sys->cpu.trap_depth;
+    sys->cpu->B = LOC(17); sys->cpu->ACC = 0x11111111u;     /* 3.5.1 lists 0-16 */
+    d0 = sys->cpu->trap_depth;
     STEP(ISB(OP_ST));
-    check(sys->cpu.trap_depth == d0 + 1u,
+    check(sys->cpu->trap_depth == d0 + 1u,
           "and a line 3.5.1 does not list is a program error: 'a non existent "
           "location ... leads to a program error interrupt' (3.4)");
-    sys->cpu.B = LOC(0); sys->cpu.ACC = 0x22222222u;      /* line 0 is SSN/LNB, read only */
-    d0 = sys->cpu.trap_depth;
+    sys->cpu->B = LOC(0); sys->cpu->ACC = 0x22222222u;      /* line 0 is SSN/LNB, read only */
+    d0 = sys->cpu->trap_depth;
     STEP(ISB(OP_ST));
-    check(sys->cpu.trap_depth == d0 + 1u,
+    check(sys->cpu->trap_depth == d0 + 1u,
           "and so is a write to a READ ONLY line -- 3.5.1 marks line 0 read only, and "
           "3.4 lists 'write to read only' among the incorrect accesses");
     /* No check that LNB still reads BASE: taking the program error pushes a trap
@@ -9166,7 +9166,7 @@ static void test_supk(void)
         ((((uint32_t)(op) >> 1) << 25) | (((uint32_t)(h) & 1u) << 24) | (1u << 23) \
          | (0u << 21) | (2u << 18) | (((uint32_t)(n) & 0x7Fu) << 16) \
          | (((uint32_t)(mask) & 0xFFu) << 8) | ((uint32_t)(lit) & 0xFFu))
-    #define STEP(w) do { sys->cpu.LNB = BASE; sys->cpu.PC = CODE;      \
+    #define STEP(w) do { sys->cpu->LNB = BASE; sys->cpu->PC = CODE;      \
                          mem_write32_phys(sys, CODE, (w));          \
                          cpu_step(sys); } while (0)
     /* packed decimal: sign #C (positive) at bits 28-31, digits "4321" */
@@ -9182,11 +9182,11 @@ static void test_supk(void)
 
     #define SETUP(acc, ccv) do {                                     \
         cpu_set_acs(sys, 1);                                         \
-        sys->cpu.DR = ED(0x18u | (64u << 8));   /* type 0, size code 3, Bound 64 */ \
-        sys->cpu.DR_HI = STR;                                        \
-        sys->cpu.ACC = (acc); sys->cpu.cc = (ccv);                     \
-        sys->cpu.PSR &= ~(uint32_t)PSR_OV;                             \
-        sys->cpu.SSR = 0;                                             \
+        sys->cpu->DR = ED(0x18u | (64u << 8));   /* type 0, size code 3, Bound 64 */ \
+        sys->cpu->DR_HI = STR;                                        \
+        sys->cpu->ACC = (acc); sys->cpu->cc = (ccv);                     \
+        sys->cpu->PSR &= ~(uint32_t)PSR_OV;                             \
+        sys->cpu->SSR = 0;                                             \
         for (unsigned i = 0; i < 8; i++) mem_write8_phys(sys, STR + i, 0xFFu); \
     } while (0)
 
@@ -9196,7 +9196,7 @@ static void test_supk(void)
     check_eq(mem_read8_phys(sys, STR + 0), 0x20u,
              "digit 0 with CC = 0 inserts the LITERAL byte -- the only cell of the "
              "four that does, and the one every *supk_ in the EMAS tree uses");
-    check_eq(sys->cpu.cc, 0u, "and CC is unaltered");
+    check_eq(sys->cpu->cc, 0u, "and CC is unaltered");
 
     /* The same digits with CC != 0 take a different cell. */
     SETUP(DEC(0xC, 0, 0, 0, 0), 1);
@@ -9205,40 +9205,40 @@ static void test_supk(void)
              "SANITY: the same digits with CC = 1 insert a DIGIT instead -- zone 1111 "
              "in EBCDIC mode, digit 0 -- so the literal cell really is conditioned on "
              "CC and not just on the digit");
-    check_eq(sys->cpu.cc, 1u, "and CC stays 1");
+    check_eq(sys->cpu->cc, 1u, "and CC stays 1");
 
     /* ---- the zone follows SSR[9] ---- */
     SETUP(DEC(0xC, 0, 0, 0, 0), 1);
-    sys->cpu.SSR = SSR_ISO;                              /* ISO mode on */
+    sys->cpu->SSR = SSR_ISO;                              /* ISO mode on */
     STEP(SW32(OP_SUPK, 0, 3, 0x00, 0x20));
     check_eq(mem_read8_phys(sys, STR + 0), 0x30u,
              "with SSR[9] set the zone is 0011, so digit 0 becomes 0x30 -- the same "
              "digit in the other character set");
-    check_eq(sys->cpu.cc, 1u, "CC is still unaltered");
+    check_eq(sys->cpu->cc, 1u, "CC is still unaltered");
 
     /* ---- cell 3: a non-zero digit with CC != 0 sets CC = 2 and does NOT stack ---- */
     SETUP(DEC(0xC, 0, 0, 0, 7), 1);
-    sys->cpu.SSR = SSR_ISO;
+    sys->cpu->SSR = SSR_ISO;
     {
-        uint32_t sf0 = sys->cpu.SF;
+        uint32_t sf0 = sys->cpu->SF;
         STEP(SW32(OP_SUPK, 0, 3, 0x00, 0x20));
         check_eq(mem_read8_phys(sys, STR + 0), 0x37u,
                  "a non-zero digit with CC != 0 inserts DIGIT | digit -- zone 0011 with "
                  "SSR[9] set, digit 7");
-        check_eq(sys->cpu.cc, 2u, "and sets CC = 2");
-        check_eq(sys->cpu.SF, sf0,
+        check_eq(sys->cpu->cc, 2u, "and sets CC = 2");
+        check_eq(sys->cpu->SF, sf0,
                  "SANITY: it does NOT stack -- stacking is only in the CC = 0 cell");
     }
 
     /* ---- cell 4: the same digit with CC = 0 DOES stack ---- */
     SETUP(DEC(0xC, 0, 0, 0, 7), 0);
-    sys->cpu.SSR = SSR_ISO;
+    sys->cpu->SSR = SSR_ISO;
     {
-        uint32_t sf0 = sys->cpu.SF;
+        uint32_t sf0 = sys->cpu->SF;
         STEP(SW32(OP_SUPK, 0, 3, 0x00, 0x20));
         check_eq(mem_read8_phys(sys, STR + 0), 0x37u, "the byte is the same");
-        check_eq(sys->cpu.cc, 2u, "CC = 2 here too");
-        check_eq(sys->cpu.SF, sf0 + 8,
+        check_eq(sys->cpu->cc, 2u, "CC = 2 here too");
+        check_eq(sys->cpu->SF, sf0 + 8,
                  "but SF advances by TWO WORDS -- 10.14's stacked descriptor is 64 "
                  "bits, and the sheet says so rather than leaving it to be inferred");
         check_eq(mem_read32_acr(sys, sf0, cpu_get_acr(sys)), 0x58000001u,
@@ -9251,15 +9251,15 @@ static void test_supk(void)
 
     /* ---- the sign is read at the end, and the digits are consumed ---- */
     SETUP(DEC(0xB, 0, 0, 0, 9), 0);                  /* #B is a NEGATIVE sign */
-    sys->cpu.SSR = SSR_ISO;
+    sys->cpu->SSR = SSR_ISO;
     STEP(SW32(OP_SUPK, 0, 1, 0x00, 0x20));
-    check_eq(sys->cpu.cc, 3u,
+    check_eq(sys->cpu->cc, 3u,
              "a non-zero digit means CC = 2, and at the end 'the sign digit of ACC is "
              "inspected' -- #B is negative, so CC = 3, not 2");
-    check_eq(sys->cpu.ACC & 0xFu, 0xBu,
+    check_eq(sys->cpu->ACC & 0xFu, 0xBu,
              "and the sign nibble is unaltered: 10.14 says it 'is not shifted or "
              "altered'");
-    check_eq(sys->cpu.ACC & 0xFFFFFFF0u, 0u,
+    check_eq(sys->cpu->ACC & 0xFFFFFFF0u, 0u,
              "while the digit field has been shifted up, leaving no non-zero digits -- "
              "note (a) says only CC can now tell what the number was");
 
@@ -9274,22 +9274,22 @@ static void test_supk(void)
     }
     /* h = 1 with a zero length field is the genuine L = 0 case. */
     SETUP(DEC(0xC, 0, 0, 0, 5), 0);
-    sys->cpu.DR = ED(0x18u);                               /* Bound 0 */
+    sys->cpu->DR = ED(0x18u);                               /* Bound 0 */
     {
-        uint32_t acc0 = sys->cpu.ACC, cc0 = sys->cpu.cc, sf0 = sys->cpu.SF;
+        uint32_t acc0 = sys->cpu->ACC, cc0 = sys->cpu->cc, sf0 = sys->cpu->SF;
         STEP(SW32(OP_SUPK, 1, 0, 0x00, 0x20));         /* h = 1: L = DR's length = 0 */
         check_eq(mem_read8_phys(sys, STR + 0), 0xFFu, "L = 0 writes nothing");
-        check_eq(sys->cpu.ACC, acc0, "and leaves ACC unaltered");
-        check_eq(sys->cpu.cc, cc0, "and CC");
-        check_eq(sys->cpu.SF, sf0, "and DR's frame");
+        check_eq(sys->cpu->ACC, acc0, "and leaves ACC unaltered");
+        check_eq(sys->cpu->cc, cc0, "and CC");
+        check_eq(sys->cpu->SF, sf0, "and DR's frame");
     }
     /* ---- L > 128 is UNDEFINED, and the handler refuses it rather than writing ---- */
     SETUP(DEC(0xC, 0, 0, 0, 5), 0);
-    sys->cpu.DR = ED(0x18u | (200u << 8));            /* Bound 200 -> L = 200 */
+    sys->cpu->DR = ED(0x18u | (200u << 8));            /* Bound 200 -> L = 200 */
     {
-        uint32_t d0 = sys->cpu.trap_depth;
+        uint32_t d0 = sys->cpu->trap_depth;
         STEP(SW32(OP_SUPK, 1, 0, 0x00, 0x20));   /* h = 1: L = DR's length = 200 */
-        check(sys->cpu.trap_depth == d0 + 1u,
+        check(sys->cpu->trap_depth == d0 + 1u,
               "an L above 128 takes the program error path: 10.14 says the RESULT is "
               "UNDEFINED for L > 128, and an undefined write into a string the "
               "program never sized is not something to guess at");
@@ -9326,74 +9326,74 @@ static void test_cyd_copies_dr_into_acc_and_widens(void)
     cpu_set_acs(sys, 1);
 
     /* Distinct seed values, so the direction of the copy is visible. */
-    sys->cpu.DR = 0x0BADF00D;
-    sys->cpu.ACC = 0x11111111;
-    sys->cpu.ACC_HI = 0x99999999;
-    sys->cpu.PC = CODE;
+    sys->cpu->DR = 0x0BADF00D;
+    sys->cpu->ACC = 0x11111111;
+    sys->cpu->ACC_HI = 0x99999999;
+    sys->cpu->PC = CODE;
     mem_write32_phys(sys, CODE, CW(OP_CYD, 0));
     cpu_step(sys);
-    check_eq(sys->cpu.ACC, 0x0BADF00D,
+    check_eq(sys->cpu->ACC, 0x0BADF00D,
              "CYD copies DR INTO ACC -- it ran the other way, so a program that "
              "set up a descriptor and issued CYD overwrote the descriptor");
-    check_eq(sys->cpu.DR, 0x0BADF00D, "and leaves DR alone");
+    check_eq(sys->cpu->DR, 0x0BADF00D, "and leaves DR alone");
     check_eq(cpu_get_acs(sys), 2,
              "and sets ACS to 64, which is how the program gets a second "
              "accumulator word at all");
 
     /* Running it the other way round must give a different answer, or the
      * direction is not actually being tested. */
-    sys->cpu.DR = 0x22222222;
-    sys->cpu.ACC = 0x33333333;
+    sys->cpu->DR = 0x22222222;
+    sys->cpu->ACC = 0x33333333;
     cpu_set_acs(sys, 1);
-    sys->cpu.PC = CODE;
+    sys->cpu->PC = CODE;
     mem_write32_phys(sys, CODE, CW(OP_CYD, 0));
     cpu_step(sys);
-    check_eq(sys->cpu.ACC, 0x22222222,
+    check_eq(sys->cpu->ACC, 0x22222222,
              "CYD with the seeds swapped gives the other answer, so the "
              "direction really is what is being checked");
 
     /* CYD copies all 64 bits: the descriptor's second (address) word goes to ACC_HI, and
      * shortening with MPSR X'11' then keeps the LEAST significant half, i.e. that second word
      * -- which is how stboot1s turns a descriptor into a real address (CYD; MPSR X'11'; OR FIXA). */
-    sys->cpu.DR = 0xA8000011;
-    sys->cpu.DR_HI = 0x00001038;
-    sys->cpu.ACC = 0; sys->cpu.ACC_HI = 0;
+    sys->cpu->DR = 0xA8000011;
+    sys->cpu->DR_HI = 0x00001038;
+    sys->cpu->ACC = 0; sys->cpu->ACC_HI = 0;
     cpu_set_acs(sys, 1);
-    sys->cpu.PC = CODE;
+    sys->cpu->PC = CODE;
     mem_write32_phys(sys, CODE, CW(OP_CYD, 0));
     cpu_step(sys);
-    check_eq(sys->cpu.ACC_HI, 0x00001038, "CYD also copies DR's second word into ACC_HI");
-    sys->cpu.PC = CODE;
+    check_eq(sys->cpu->ACC_HI, 0x00001038, "CYD also copies DR's second word into ACC_HI");
+    sys->cpu->PC = CODE;
     mem_write32_phys(sys, CODE, CW(OP_MPSR, 0x11));
     cpu_step(sys);
     check_eq(cpu_get_acs(sys), 1, "MPSR X'11' sets ACS to 32");
-    check_eq(sys->cpu.ACC, 0x00001038,
+    check_eq(sys->cpu->ACC, 0x00001038,
              "and the 32-bit accumulator is the LEAST significant half: the descriptor's address word");
-    check_eq(sys->cpu.ACC_HI, 0, "with nothing left behind in ACC_HI");
+    check_eq(sys->cpu->ACC_HI, 0, "with nothing left behind in ACC_HI");
 
     /* ---- IMYD: a 64-bit product into ACC and ACC_HI, ACS = 2 ---- */
-    sys->cpu.DR = 0;
-    sys->cpu.ACC = 0x00010000u;      /* 65536 */
-    sys->cpu.ACC_HI = 0;
+    sys->cpu->DR = 0;
+    sys->cpu->ACC = 0x00010000u;      /* 65536 */
+    sys->cpu->ACC_HI = 0;
     cpu_set_acs(sys, 1);
-    sys->cpu.PC = CODE;
+    sys->cpu->PC = CODE;
     mem_write32_phys(sys, CODE, CW(OP_IMYD, 0x00010000u));   /* x 65536 */
     cpu_step(sys);
     check_eq(cpu_get_acs(sys), 2, "IMYD sets ACS to 64 bits");
-    check_eq(sys->cpu.ACC_HI, 0x00000000u, "IMYD: the low word of 65536 * 65536");
-    check_eq(sys->cpu.ACC, 0x00000001u,
+    check_eq(sys->cpu->ACC_HI, 0x00000000u, "IMYD: the low word of 65536 * 65536");
+    check_eq(sys->cpu->ACC, 0x00000001u,
              "IMYD: and the HIGH word.  65536 * 65536 is 2^32, so the product "
              "lands as 1 in the high word -- a handler that only touched ACC "
              "would lose it entirely");
 
     /* A product that overflows 32 bits but not 64. */
-    sys->cpu.ACC = 0x00010000u; sys->cpu.ACC_HI = 0;
+    sys->cpu->ACC = 0x00010000u; sys->cpu->ACC_HI = 0;
     cpu_set_acs(sys, 1);
-    sys->cpu.PC = CODE;
+    sys->cpu->PC = CODE;
     mem_write32_phys(sys, CODE, CW(OP_IMYD, 0x00000002u));   /* x 2 */
     cpu_step(sys);
-    check_eq(sys->cpu.ACC_HI, 0x00020000u, "IMYD: 65536 * 2 stays in the low word");
-    check_eq(sys->cpu.ACC, 0u, "with nothing in the high word");
+    check_eq(sys->cpu->ACC_HI, 0x00020000u, "IMYD: 65536 * 2 stays in the low word");
+    check_eq(sys->cpu->ACC, 0u, "with nothing in the high word");
 
     #undef CW
 }
@@ -9436,56 +9436,56 @@ static void test_kernel_only_instructions_respect_the_ring(void)
     /* OUT from a USER ring must be refused. */
     cpu_set_acr(sys, 5);
     cpu_set_acs(sys, 1);
-    sys->cpu.PC = CODE;
-    sys->cpu.trap_depth = 0;
+    sys->cpu->PC = CODE;
+    sys->cpu->trap_depth = 0;
     mem_write32_phys(sys, CODE, EXW(OP_OUT, 0));
     cpu_step(sys);
-    check(sys->cpu.trap_depth > 0,
+    check(sys->cpu->trap_depth > 0,
           "OUT at ring 5 traps -- SFL.md 6.6 makes it a kernel instruction");
 
     /* OUT at ring 0 does not trap on privilege -- it reaches the unimplemented
      * interrupt, which is a different failure and is reported separately. */
     cpu_set_acr(sys, 0);
     cpu_set_acs(sys, 1);
-    sys->cpu.PC = CODE;
-    sys->cpu.trap_depth = 0;
+    sys->cpu->PC = CODE;
+    sys->cpu->trap_depth = 0;
     mem_write32_phys(sys, CODE, EXW(OP_OUT, 0));
     cpu_step(sys);
-    check_eq(sys->cpu.trap_depth, 0,
+    check_eq(sys->cpu->trap_depth, 0,
              "OUT at ring 0 passes the privilege check -- what it lacks is the "
              "class 9 interrupt, not permission");
 
     /* 0x18 at a user ring is PRCL, which stacks a frame; at ring 0 it is DIAG. */
     cpu_set_acr(sys, 5);
     cpu_set_acs(sys, 1);
-    sys->cpu.SF = 0x00003000; sys->cpu.LNB = 0x00003000; sys->cpu.TOS = 0;
-    sys->cpu.PC = CODE;
-    sys->cpu.trap_depth = 0;
+    sys->cpu->SF = 0x00003000; sys->cpu->LNB = 0x00003000; sys->cpu->TOS = 0;
+    sys->cpu->PC = CODE;
+    sys->cpu->trap_depth = 0;
     mem_write32_phys(sys, CODE, EXW(OP_PRCL, 4));
     cpu_step(sys);
-    check(sys->cpu.SF > 0x00003000,
+    check(sys->cpu->SF > 0x00003000,
           "0x18 at ring 5 is PRCL and stacks a frame");
 
     /* PURGE IS privileged -- cpu.c registers it with ext_privileged() -- so it
      * must trap at a user ring. */
     cpu_set_acr(sys, 5);
     cpu_set_acs(sys, 1);
-    sys->cpu.PC = CODE;
-    sys->cpu.trap_depth = 0;
+    sys->cpu->PC = CODE;
+    sys->cpu->trap_depth = 0;
     mem_write32_phys(sys, CODE, EXTW(OP_PURGE, 0));
     cpu_step(sys);
-    check(sys->cpu.trap_depth > 0,
+    check(sys->cpu->trap_depth > 0,
           "PURGE traps at ring 5 -- it is registered with ext_privileged(), so a "
           "TLB flush is a kernel operation");
 
     /* And at ring 0 it runs: the TLB flush is the whole instruction. */
     cpu_set_acr(sys, 0);
     cpu_set_acs(sys, 1);
-    sys->cpu.PC = CODE;
-    sys->cpu.trap_depth = 0;
+    sys->cpu->PC = CODE;
+    sys->cpu->trap_depth = 0;
     mem_write32_phys(sys, CODE, EXTW(OP_PURGE, 0));
     cpu_step(sys);
-    check_eq(sys->cpu.trap_depth, 0, "PURGE runs at ring 0");
+    check_eq(sys->cpu->trap_depth, 0, "PURGE runs at ring 0");
 
     #undef EXW
     #undef EXTW
@@ -9512,42 +9512,42 @@ static void test_final_group_computes_and_the_unmodelled_refuse(void)
     const uint32_t CODE = 0x00006000;
     #define FW(code, n) ((((uint32_t)(code) >> 1) << 25 | (3u << 23)) \
                           | ((uint32_t)(n) & 0x3FFFFu))
-    #define STEPC(code, n) do { sys->cpu.PC = CODE; \
+    #define STEPC(code, n) do { sys->cpu->PC = CODE; \
                                 mem_write32_phys(sys, CODE, FW(code, n)); \
                                 cpu_step(sys); } while (0)
     cpu_set_acs(sys, 1);
 
     /* ---- CPIB: CPB's compare, then B' = B + 1 ---- */
-    sys->cpu.B = 5; sys->cpu.cc = 0xFF; sys->cpu.PSR = 0;
+    sys->cpu->B = 5; sys->cpu->cc = 0xFF; sys->cpu->PSR = 0;
     STEPC(OP_CPIB, 9);
-    check_eq(sys->cpu.cc, 1, "CPIB compares B = 5 against OP = 9 and gives CC = 1 (less)");
-    check_eq(sys->cpu.B, 6u, "CPIB then increments B to 6 -- the compare is 'as CPB' AND B' = B + 1");
+    check_eq(sys->cpu->cc, 1, "CPIB compares B = 5 against OP = 9 and gives CC = 1 (less)");
+    check_eq(sys->cpu->B, 6u, "CPIB then increments B to 6 -- the compare is 'as CPB' AND B' = B + 1");
 
-    sys->cpu.B = 9; sys->cpu.cc = 0xFF;
+    sys->cpu->B = 9; sys->cpu->cc = 0xFF;
     STEPC(OP_CPIB, 9);
-    check_eq(sys->cpu.cc, 0, "CPIB: B = 9 against OP = 9 gives CC = 0");
-    check_eq(sys->cpu.B, 10u, "and still increments, so the compare sees 9 not 10");
+    check_eq(sys->cpu->cc, 0, "CPIB: B = 9 against OP = 9 gives CC = 0");
+    check_eq(sys->cpu->B, 10u, "and still increments, so the compare sees 9 not 10");
 
     /* ---- IRDV: OP / ACC ---- */
-    sys->cpu.ACC = 2; sys->cpu.ACC_HI = 0;
+    sys->cpu->ACC = 2; sys->cpu->ACC_HI = 0;
     STEPC(OP_IRDV, 84);
-    check_eq(sys->cpu.ACC, 42u, "IRDV computes OP / ACC: 84 / 2 = 42");
-    sys->cpu.ACC = 84;
+    check_eq(sys->cpu->ACC, 42u, "IRDV computes OP / ACC: 84 / 2 = 42");
+    sys->cpu->ACC = 84;
     STEPC(OP_IRDV, 2);
-    check_eq(sys->cpu.ACC, 0u, "IRDV: 2 / 84 truncates to 0");
+    check_eq(sys->cpu->ACC, 0u, "IRDV: 2 / 84 truncates to 0");
 
     /* ---- USH: logical shift, both directions, unlike ISH's arithmetic one ----
      * The distinguishing case is a right shift of a value whose top bit is set:
      * USH must bring in ZEROS and ISH must bring in ONES.  That is the whole
      * difference between them, so it is what is checked. */
-    sys->cpu.ACC = 0x80000000u;
+    sys->cpu->ACC = 0x80000000u;
     STEPC(OP_USH, (uint32_t)(int32_t)-1 & 0x3FFFFu);
-    check_eq(sys->cpu.ACC, 0x40000000u,
+    check_eq(sys->cpu->ACC, 0x40000000u,
              "USH right-shifts LOGICALLY: 0x80000000 >> 1 is 0x40000000, not "
              "0xC0000000 as ISH would give");
-    sys->cpu.ACC = 0x00000001u;
+    sys->cpu->ACC = 0x00000001u;
     STEPC(OP_USH, 4);
-    check_eq(sys->cpu.ACC, 0x00000010u, "USH left-shifts on a positive count");
+    check_eq(sys->cpu->ACC, 0x00000010u, "USH left-shifts on a positive count");
 
     /* The count is the LOW 7 BITS of the operand, signed (9.26, ocp.pdf p129,
      * sheet 9.28), and the remaining bits are ignored.  A 7-bit signed count can
@@ -9559,16 +9559,16 @@ static void test_final_group_computes_and_the_unmodelled_refuse(void)
      * "unchanged" for -64 is `0xC0 & 0x1F = 0` -- while their own labels said the
      * 5-bit mask was wrong.  At ACS = 32 a shift of at least the width shifts
      * everything out, and 9.26 has no wrap: zeros go in "as shifting proceeds". */
-    sys->cpu.ACC = 0x00000001u;
+    sys->cpu->ACC = 0x00000001u;
     STEPC(OP_USH, 40);
-    check_eq(sys->cpu.ACC, 0x00000000u,
+    check_eq(sys->cpu->ACC, 0x00000000u,
              "a left shift of 40 places on a 32-bit accumulator shifts every bit out "
              "and leaves zero -- the field allows 63, so 40 is a count it can "
              "express, and 32 is a width it exceeds");
 
-    sys->cpu.ACC = 0x000000FFu;
+    sys->cpu->ACC = 0x000000FFu;
     STEPC(OP_USH, 0x80000000u | 0xFFFFFFC0u);      /* sign at bit 6, bit 15 noise */
-    check_eq(sys->cpu.ACC, 0x00000000u,
+    check_eq(sys->cpu->ACC, 0x00000000u,
              "and -64 is a REACHABLE count, not a no-op: the sign is bit 6 and the "
              "bit-31/bit-15 pattern above it is ignored.  A 64-place right shift at "
              "ACS = 32 empties the register");
@@ -9577,41 +9577,41 @@ static void test_final_group_computes_and_the_unmodelled_refuse(void)
      * case the old handler actually broke twice over: it capped the count at 31 AND
      * moved only ACC, so nothing carried into ACC_HI at all. */
     cpu_set_acs(sys, 2);
-    sys->cpu.ACC_HI = 0x00000001u; sys->cpu.ACC = 0u;
+    sys->cpu->ACC_HI = 0x00000001u; sys->cpu->ACC = 0u;
     STEPC(OP_USH, 40);
-    check_eq((uint64_t)sys->cpu.ACC << 32 | sys->cpu.ACC_HI, 0x0000010000000000ull,
+    check_eq((uint64_t)sys->cpu->ACC << 32 | sys->cpu->ACC_HI, 0x0000010000000000ull,
              "at ACS = 64 a 40-place left shift moves bits across the whole register");
-    sys->cpu.ACC_HI = 0x00000000u; sys->cpu.ACC = 0x00000001u;
+    sys->cpu->ACC_HI = 0x00000000u; sys->cpu->ACC = 0x00000001u;
     STEPC(OP_USH, 0xFFFFFFC0u);                      /* -64 */
-    check_eq((uint64_t)sys->cpu.ACC << 32 | sys->cpu.ACC_HI, 0ull,
+    check_eq((uint64_t)sys->cpu->ACC << 32 | sys->cpu->ACC_HI, 0ull,
              "and a -64 right shift at ACS = 64 empties it, which a 5-bit mask made "
              "a no-op");
-    sys->cpu.ACC_HI = 0x89ABCDEFu; sys->cpu.ACC = 0x01234567u;
+    sys->cpu->ACC_HI = 0x89ABCDEFu; sys->cpu->ACC = 0x01234567u;
     STEPC(OP_USH, 4);
-    check_eq((uint64_t)sys->cpu.ACC << 32 | sys->cpu.ACC_HI, 0x123456789ABCDEF0ull,
+    check_eq((uint64_t)sys->cpu->ACC << 32 | sys->cpu->ACC_HI, 0x123456789ABCDEF0ull,
              "a left shift at ACS = 64 carries out of ACC into ACC_HI");
-    sys->cpu.ACC_HI = 0x89ABCDEFu; sys->cpu.ACC = 0x01234567u;
+    sys->cpu->ACC_HI = 0x89ABCDEFu; sys->cpu->ACC = 0x01234567u;
     STEPC(OP_USH, 0x7Cu);                             /* -4 */
-    check_eq((uint64_t)sys->cpu.ACC << 32 | sys->cpu.ACC_HI, 0x000123456789ABCDEull,
+    check_eq((uint64_t)sys->cpu->ACC << 32 | sys->cpu->ACC_HI, 0x000123456789ABCDEull,
              "and a right shift brings bits back the other way");
     cpu_set_acs(sys, 1);
 
-    sys->cpu.ACC = 0x000000FFu;
+    sys->cpu->ACC = 0x000000FFu;
     STEPC(OP_USH, 0xFFFFFFC1u);                    /* low 7 bits = 0x41 = -63 */
-    check_eq(sys->cpu.ACC, 0x00000000u,
+    check_eq(sys->cpu->ACC, 0x00000000u,
              "and -63 masked to 5 bits is 31, so everything shifts out");
 
     /* CC is unaltered by USH, unlike ISH which shares the operation. */
-    sys->cpu.ACC = 0x00000001u; sys->cpu.cc = 0x33;
+    sys->cpu->ACC = 0x00000001u; sys->cpu->cc = 0x33;
     STEPC(OP_USH, 2);
-    check_eq(sys->cpu.cc, 0x33,
+    check_eq(sys->cpu->cc, 0x33,
              "USH leaves CC unaltered -- 9.26 says CC: Unaltered, while 9.15's "
              "ISH sets it.  Neighbouring sheets, opposite rules");
 
     /* OV is cleared by USH. */
-    sys->cpu.ACC = 0x00000001u; sys->cpu.PSR |= PSR_OV;
+    sys->cpu->ACC = 0x00000001u; sys->cpu->PSR |= PSR_OV;
     STEPC(OP_USH, 1);
-    check_eq(sys->cpu.PSR & PSR_OV, 0u,
+    check_eq(sys->cpu->PSR & PSR_OV, 0u,
              "USH clears OV -- 9.26 states it, and the handler never touched the "
              "flag at all");
 
@@ -9624,17 +9624,17 @@ static void test_final_group_computes_and_the_unmodelled_refuse(void)
      * raised the trap, last of all", cpu.c), and the ring shares the ACR field
      * that ACS lives in, so a literal read after a trap is measuring the trap's
      * own bookkeeping rather than what LSQ did. */
-    sys->cpu.ACC = 0x11111111u; sys->cpu.ACC_HI = 0x22222222u;
-    sys->cpu.cc = 0x33; sys->cpu.trap_depth = 0;
+    sys->cpu->ACC = 0x11111111u; sys->cpu->ACC_HI = 0x22222222u;
+    sys->cpu->cc = 0x33; sys->cpu->trap_depth = 0;
     cpu_set_acr(sys, 5); cpu_set_acs(sys, 1);
     uint32_t acs_before = cpu_get_acs(sys);
     STEPC(OP_LSQ, 0);
     (void)acs_before;
-    check_eq(sys->cpu.trap_depth, 0u, "LSQ at a literal loads 128 bits and does not trap");
+    check_eq(sys->cpu->trap_depth, 0u, "LSQ at a literal loads 128 bits and does not trap");
     check_eq(cpu_get_acs(sys), 3u, "and installs the 128-bit width");
-    check_eq(sys->cpu.ACC, 0u, "with the literal right-justified: ms word 0");
-    check_eq(sys->cpu.ACC_Q3, 0u, "and the literal in the last word");
-    check_eq(sys->cpu.cc, 0x33, "and does not touch the condition code");
+    check_eq(sys->cpu->ACC, 0u, "with the literal right-justified: ms word 0");
+    check_eq(sys->cpu->ACC_Q3, 0u, "and the literal in the last word");
+    check_eq(sys->cpu->cc, 0x33, "and does not touch the condition code");
 
     /* LUH -- AND THIS TEST IS BUILT ON A READING THAT HAS SINCE BEEN DOUBTED.
      *
@@ -9650,28 +9650,28 @@ static void test_final_group_computes_and_the_unmodelled_refuse(void)
      * because it does describe the current handler, and removing a check that
      * might be right is worse than marking one that might be wrong. */
     /* LUH is not a refusal at 32 bits -- it widens, where LSQ refuses outright. */
-    sys->cpu.ACC = 0x11111111u; sys->cpu.ACC_HI = 0;
+    sys->cpu->ACC = 0x11111111u; sys->cpu->ACC_HI = 0;
     cpu_set_acr(sys, 5); cpu_set_acs(sys, 1);
-    sys->cpu.trap_depth = 0;
+    sys->cpu->trap_depth = 0;
     STEPC(OP_LUH, 0x00012345u);
-    check_eq(sys->cpu.trap_depth, 0, "LUH at ACS = 32 does not trap -- it widens to 64");
-    check_eq(sys->cpu.ACC, 0x00012345u,
+    check_eq(sys->cpu->trap_depth, 0, "LUH at ACS = 32 does not trap -- it widens to 64");
+    check_eq(sys->cpu->ACC, 0x00012345u,
              "LUH puts the operand in the MS half (ACC is bits 0-31, as LSD and ST use it) of the accumulator, which is "
              "what 'ms half of ACC' = OP' means once ACS is 64");
     check_eq(cpu_get_acs(sys), 2, "and ACS' = 2ACS, so 32 becomes 64");
-    check_eq(sys->cpu.ACC_HI, 0x11111111u, "the old ACC becomes the low half");
+    check_eq(sys->cpu->ACC_HI, 0x11111111u, "the old ACC becomes the low half");
 
     /* From 64 bits it widens to 128 (ACS' = 2ACS): the operand is the ms half, and the old 64 bits become the
      * less significant half, held in ACC_Q2/ACC_Q3 (the word order LSQ loads them in). */
-    sys->cpu.ACC = 0x11111111u; sys->cpu.ACC_HI = 0x22222222u;
-    sys->cpu.ACC_Q2 = 0; sys->cpu.ACC_Q3 = 0;
+    sys->cpu->ACC = 0x11111111u; sys->cpu->ACC_HI = 0x22222222u;
+    sys->cpu->ACC_Q2 = 0; sys->cpu->ACC_Q3 = 0;
     cpu_set_acr(sys, 5); cpu_set_acs(sys, 2);
-    sys->cpu.trap_depth = 0;
+    sys->cpu->trap_depth = 0;
     STEPC(OP_LUH, 0);
-    check_eq(sys->cpu.trap_depth, 0, "LUH at ACS = 64 does not trap -- it widens to 128");
+    check_eq(sys->cpu->trap_depth, 0, "LUH at ACS = 64 does not trap -- it widens to 128");
     check_eq(cpu_get_acs(sys), 3, "and ACS' = 2ACS, so 64 becomes 128");
-    check_eq(sys->cpu.ACC_Q2, 0x11111111u, "the old ACC becomes the next word down (ACC_Q2)");
-    check_eq(sys->cpu.ACC_Q3, 0x22222222u, "and the old ACC_HI follows it (ACC_Q3)");
+    check_eq(sys->cpu->ACC_Q2, 0x11111111u, "the old ACC becomes the next word down (ACC_Q2)");
+    check_eq(sys->cpu->ACC_Q3, 0x22222222u, "and the old ACC_HI follows it (ACC_Q3)");
 
     #undef STEPC
     #undef FW
@@ -9696,17 +9696,17 @@ static void test_rrtc_reads_the_whole_clock(void)
     /* A fixed clock past 2^32 microseconds.  RTCY = T/2 (mod 2^32), RTCX = T>>32 (Order Code 5.3). */
     const uint64_t T = 0x0000001A2B3C4D5EULL;
     sys->rtc_fixed_us = T;
-    sys->cpu.ACC = 0xAAAAAAAA; sys->cpu.ACC_HI = 0xBBBBBBBB;
-    sys->cpu.PC = CODE;
+    sys->cpu->ACC = 0xAAAAAAAA; sys->cpu->ACC_HI = 0xBBBBBBBB;
+    sys->cpu->PC = CODE;
     mem_write32_phys(sys, CODE, RW(OP_RRTC, 0));
     cpu_step(sys);
-    check_eq(sys->cpu.ACC_HI, (uint32_t)((T >> 1) & 0xFFFFFFFFu), "RRTC puts RTCY (T/2, 2us units) in ACC_HI");
-    check_eq(sys->cpu.ACC, (uint32_t)(T >> 32), "and RTCX (T>>32) in ACC");
+    check_eq(sys->cpu->ACC_HI, (uint32_t)((T >> 1) & 0xFFFFFFFFu), "RRTC puts RTCY (T/2, 2us units) in ACC_HI");
+    check_eq(sys->cpu->ACC, (uint32_t)(T >> 32), "and RTCX (T>>32) in ACC");
     check_eq(cpu_get_acs(sys), 2, "and the accumulator becomes 64 bits wide");
-    check_eq(sys->cpu.ACC & 1u, sys->cpu.ACC_HI >> 31,
+    check_eq(sys->cpu->ACC & 1u, sys->cpu->ACC_HI >> 31,
              "RTCX bit 31 (LS) duplicates RTCY bit 0 (MS): the guard bit CHOPSUPE's TIMEEVAL tests");
     /* TIMEEVAL's reassembly (RTCX : RTCY<<1) gives T back. */
-    check_eq(((uint64_t)sys->cpu.ACC << 32 | (uint32_t)(sys->cpu.ACC_HI << 1)) == T, 1u, "(RTCX:RTCY<<1) reassembles T");
+    check_eq(((uint64_t)sys->cpu->ACC << 32 | (uint32_t)(sys->cpu->ACC_HI << 1)) == T, 1u, "(RTCX:RTCY<<1) reassembles T");
     sys->rtc_fixed_us = 0;
 
     #undef RW
@@ -9740,12 +9740,12 @@ static void test_svc_routes_to_the_kernel_and_only_there(void)
     /* An SVC opcode the dispatcher does not recognise routes to the kernel.
      * PC must be EXACTLY 0x2200 -- not 0x2204, which is what an unset
      * pc_written produces, and which a "close enough" check would accept. */
-    sys->cpu.ACC = 0x00000099u;
-    sys->cpu.PC = CODE;
-    sys->cpu.pc_written = false;
+    sys->cpu->ACC = 0x00000099u;
+    sys->cpu->PC = CODE;
+    sys->cpu->pc_written = false;
     mem_write32_phys(sys, CODE, SVW(0));
     cpu_step(sys);
-    check_eq(sys->cpu.PC, 0x00002200u,
+    check_eq(sys->cpu->PC, 0x00002200u,
              "SVC routes to the kernel dispatcher at 0x2200 EXACTLY -- it "
              "wrote PC without setting pc_written, so the dispatcher's "
              "PC += insn_len landed it on 0x2204 instead");
@@ -9774,9 +9774,9 @@ static void test_code_reaches_the_right_handler(void)
     /* Every register that is not the target, seeded distinctly, so a handler
      * that writes the wrong one is visible. */
     #define SEED() do {                                                       \
-        sys->cpu.ACC = 0xA1A1A1A1; sys->cpu.B = 0xB2B2B2B2;                  \
-        sys->cpu.DR = 0xC3C3C3C3; sys->cpu.LNB = LNB;                        \
-        sys->cpu.XNB = 0xD4D4D4D4; sys->cpu.CTB = 0xE5E5E5E5;                \
+        sys->cpu->ACC = 0xA1A1A1A1; sys->cpu->B = 0xB2B2B2B2;                  \
+        sys->cpu->DR = 0xC3C3C3C3; sys->cpu->LNB = LNB;                        \
+        sys->cpu->XNB = 0xD4D4D4D4; sys->cpu->CTB = 0xE5E5E5E5;                \
         cpu_set_acs(sys, 1);                                                 \
         mem_write32_phys(sys, LNB + N, 0x0BADC0DE);                          \
     } while (0)
@@ -9784,62 +9784,62 @@ static void test_code_reaches_the_right_handler(void)
     /* ---- L 60  "ACC' = OP"  (SFL.md 5.1) ---- */
     SEED();
     mem_write32_phys(sys, CODE, LFORM(L));
-    sys->cpu.PC = CODE; cpu_step(sys);
-    check_eq(sys->cpu.ACC, 0x0BADC0DE, "code 60 (L) loads the addressed cell into ACC");
-    check_eq(sys->cpu.B, 0xB2B2B2B2,  "code 60 (L) leaves B alone");
-    check_eq(sys->cpu.DR, 0xC3C3C3C3, "code 60 (L) leaves DR alone");
+    sys->cpu->PC = CODE; cpu_step(sys);
+    check_eq(sys->cpu->ACC, 0x0BADC0DE, "code 60 (L) loads the addressed cell into ACC");
+    check_eq(sys->cpu->B, 0xB2B2B2B2,  "code 60 (L) leaves B alone");
+    check_eq(sys->cpu->DR, 0xC3C3C3C3, "code 60 (L) leaves DR alone");
     check_eq(mem_read32_phys(sys, LNB + N), 0x0BADC0DE,
              "code 60 (L) does not write memory -- it is a LOAD");
-    check_eq(sys->cpu.LNB, LNB, "code 60 (L) leaves LNB alone");
+    check_eq(sys->cpu->LNB, LNB, "code 60 (L) leaves LNB alone");
 
     /* ---- ST 48  "OP,.. = ACC"  (SFL.md 5.3) ---- */
     SEED();
-    sys->cpu.ACC = 0x5A5A5A5A;
+    sys->cpu->ACC = 0x5A5A5A5A;
     mem_write32_phys(sys, LNB + N, 0x00000000);
     mem_write32_phys(sys, CODE, LFORM(ST));
-    sys->cpu.PC = CODE; cpu_step(sys);
+    sys->cpu->PC = CODE; cpu_step(sys);
     check_eq(mem_read32_phys(sys, LNB + N), 0x5A5A5A5A,
              "code 48 (ST) stores ACC to the addressed cell");
-    check_eq(sys->cpu.B, 0xB2B2B2B2,  "code 48 (ST) leaves B alone");
-    check_eq(sys->cpu.DR, 0xC3C3C3C3, "code 48 (ST) leaves DR alone");
-    check_eq(sys->cpu.ACC, 0x5A5A5A5A, "code 48 (ST) leaves ACC unaltered");
+    check_eq(sys->cpu->B, 0xB2B2B2B2,  "code 48 (ST) leaves B alone");
+    check_eq(sys->cpu->DR, 0xC3C3C3C3, "code 48 (ST) leaves DR alone");
+    check_eq(sys->cpu->ACC, 0x5A5A5A5A, "code 48 (ST) leaves ACC unaltered");
 
     /* ---- LD 78  "DR' = OP"  (SFL.md 8.1) ---- */
     SEED();
     mem_write32_phys(sys, CODE, LFORM(LD));
-    sys->cpu.PC = CODE; cpu_step(sys);
-    check_eq(sys->cpu.DR, 0x0BADC0DE, "code 78 (LD) loads the addressed cell into DR");
-    check_eq(sys->cpu.ACC, 0xA1A1A1A1, "code 78 (LD) leaves ACC alone");
+    sys->cpu->PC = CODE; cpu_step(sys);
+    check_eq(sys->cpu->DR, 0x0BADC0DE, "code 78 (LD) loads the addressed cell into DR");
+    check_eq(sys->cpu->ACC, 0xA1A1A1A1, "code 78 (LD) leaves ACC alone");
 
     /* ---- STD 58  "OP = DR"  (SFL.md 9.1) ---- */
     SEED();
-    sys->cpu.DR = 0x6B6B6B6B;
+    sys->cpu->DR = 0x6B6B6B6B;
     mem_write32_phys(sys, LNB + N, 0x00000000);
     mem_write32_phys(sys, CODE, LFORM(STD));
-    sys->cpu.PC = CODE; cpu_step(sys);
+    sys->cpu->PC = CODE; cpu_step(sys);
     check_eq(mem_read32_phys(sys, LNB + N), 0x6B6B6B6B,
              "code 58 (STD) stores DR to the addressed cell");
-    check_eq(sys->cpu.DR, 0x6B6B6B6B, "code 58 (STD) leaves DR unaltered");
-    check_eq(sys->cpu.ACC, 0xA1A1A1A1, "code 58 (STD) does not store ACC");
+    check_eq(sys->cpu->DR, 0x6B6B6B6B, "code 58 (STD) leaves DR unaltered");
+    check_eq(sys->cpu->ACC, 0xA1A1A1A1, "code 58 (STD) does not store ACC");
 
     /* ---- LB 7A  "B' = OP"  (SFL.md 7.1) ---- */
     SEED();
     mem_write32_phys(sys, CODE, LFORM(LB));
-    sys->cpu.PC = CODE; cpu_step(sys);
-    check_eq(sys->cpu.B, 0x0BADC0DE, "code 7A (LB) loads the addressed cell into B");
-    check_eq(sys->cpu.ACC, 0xA1A1A1A1, "code 7A (LB) leaves ACC alone");
-    check_eq(sys->cpu.DR, 0xC3C3C3C3, "code 7A (LB) leaves DR alone");
+    sys->cpu->PC = CODE; cpu_step(sys);
+    check_eq(sys->cpu->B, 0x0BADC0DE, "code 7A (LB) loads the addressed cell into B");
+    check_eq(sys->cpu->ACC, 0xA1A1A1A1, "code 7A (LB) leaves ACC alone");
+    check_eq(sys->cpu->DR, 0xC3C3C3C3, "code 7A (LB) leaves DR alone");
 
     /* ---- STB 5A  "OP' = B"  (SFL.md 7.3) ---- */
     SEED();
-    sys->cpu.B = 0x7C7C7C7C;
+    sys->cpu->B = 0x7C7C7C7C;
     mem_write32_phys(sys, LNB + N, 0x00000000);
     mem_write32_phys(sys, CODE, LFORM(STB));
-    sys->cpu.PC = CODE; cpu_step(sys);
+    sys->cpu->PC = CODE; cpu_step(sys);
     check_eq(mem_read32_phys(sys, LNB + N), 0x7C7C7C7C,
              "code 5A (STB) stores B to the addressed cell");
-    check_eq(sys->cpu.B, 0x7C7C7C7C, "code 5A (STB) leaves B unaltered");
-    check_eq(sys->cpu.ACC, 0xA1A1A1A1, "code 5A (STB) does not store ACC");
+    check_eq(sys->cpu->B, 0x7C7C7C7C, "code 5A (STB) leaves B unaltered");
+    check_eq(sys->cpu->ACC, 0xA1A1A1A1, "code 5A (STB) does not store ACC");
 
     free_system(sys);
     #undef LFORM
@@ -9886,7 +9886,7 @@ static uint32_t step_one_from_zero(system_t *sys, uint32_t insn)
     mem_write32_phys(sys, mmu_translate(sys, 0), insn);
     cpu_set_pc(sys, 0);
     cpu_step(sys);
-    return sys->cpu.PC;
+    return sys->cpu->PC;
 }
 
 static void test_trap_from_inside_a_handler_enters_its_first_word(void)
@@ -9903,9 +9903,9 @@ static void test_trap_from_inside_a_handler_enters_its_first_word(void)
             bad = (uint32_t)op << 24;
         }
         check(bad != 0, "found an unassigned function code for the control case");
-        sys->cpu.trap_depth = 0;
+        sys->cpu->trap_depth = 0;
         uint32_t pc = step_one_from_zero(sys, bad);
-        check(sys->cpu.trap_depth > 0, "control: the unassigned code trapped");
+        check(sys->cpu->trap_depth > 0, "control: the unassigned code trapped");
         check_eq(pc, TRAP_VEC_TARGET,
                  "control: a trap from cpu_step's own frame reaches the handler");
         free_system(sys);
@@ -9916,9 +9916,9 @@ static void test_trap_from_inside_a_handler_enters_its_first_word(void)
         system_t *sys = make_system();
         install_trap_vectors(sys);
         cpu_set_acs(sys, 0);                    /* the invalid encoding */
-        sys->cpu.trap_depth = 0;
+        sys->cpu->trap_depth = 0;
         uint32_t pc = step_one_from_zero(sys, (uint32_t)OP_SL << 24);
-        check(sys->cpu.trap_depth > 0, "SL with ACS=0 took a trap");
+        check(sys->cpu->trap_depth > 0, "SL with ACS=0 took a trap");
         check_eq(pc, TRAP_VEC_TARGET, "SL 40 with ACS=0 reaches the handler's first word");
         free_system(sys);
     }
@@ -9928,10 +9928,10 @@ static void test_trap_from_inside_a_handler_enters_its_first_word(void)
     {
         system_t *sys = make_system();
         install_trap_vectors(sys);
-        sys->cpu.LNB = 0xFFFFFF00u;              /* segment 0x3FFF: no descriptor */
-        sys->cpu.trap_depth = 0;
+        sys->cpu->LNB = 0xFFFFFF00u;              /* segment 0x3FFF: no descriptor */
+        sys->cpu->trap_depth = 0;
         uint32_t pc = step_one_from_zero(sys, (uint32_t)OP_LSS << 24 | (3u << 23) | (2u << 18));
-        check(sys->cpu.trap_depth > 0, "LSS on an unmapped segment took a trap");
+        check(sys->cpu->trap_depth > 0, "LSS on an unmapped segment took a trap");
         check_eq(pc, TRAP_VEC_TARGET, "an operand page fault reaches the handler's first word");
         free_system(sys);
     }
@@ -9949,16 +9949,16 @@ static void test_exit_does_not_re_execute_on_a_faulting_link(void)
     system_t *sys = make_system();
     install_trap_vectors(sys);
     mem_write32_phys(sys, mmu_translate(sys, 0), (uint32_t)OP_EXIT << 24);
-    sys->cpu.LNB = 0xFFFFFF00u;                 /* the link descriptor is nowhere readable */
-    sys->cpu.SF  = 0xFFFFFF40u;
-    uint32_t lnb0 = sys->cpu.LNB;
+    sys->cpu->LNB = 0xFFFFFF00u;                 /* the link descriptor is nowhere readable */
+    sys->cpu->SF  = 0xFFFFFF40u;
+    uint32_t lnb0 = sys->cpu->LNB;
 
     cpu_set_pc(sys, 0);
-    sys->cpu.trap_depth = 0;
+    sys->cpu->trap_depth = 0;
     cpu_step(sys);
 
-    check(sys->cpu.trap_depth > 0, "EXIT with an unreadable link took a trap");
-    check_eq(sys->cpu.PC, TRAP_VEC_TARGET,
+    check(sys->cpu->trap_depth > 0, "EXIT with an unreadable link took a trap");
+    check_eq(sys->cpu->PC, TRAP_VEC_TARGET,
              "EXIT with an unreadable link goes to the handler, not back to itself");
     (void)lnb0;   /* the trap builds its own frame, so LNB legitimately moves */
 
@@ -9966,16 +9966,16 @@ static void test_exit_does_not_re_execute_on_a_faulting_link(void)
     system_t *sys2 = make_system();
     install_trap_vectors(sys2);
     mem_write32_phys(sys2, mmu_translate(sys2, 0), (uint32_t)OP_EXIT << 24);
-    sys2->cpu.LNB = 0x00003000u; sys2->cpu.SF = 0x00003040u;
+    sys2->cpu->LNB = 0x00003000u; sys2->cpu->SF = 0x00003040u;
     cpu_set_acr(sys2, 3);
     mem_write32_phys(sys2, mmu_translate(sys2, 0x3004), 0xE1300000u);   /* code, ACR 3 */
     mem_write32_phys(sys2, mmu_translate(sys2, 0x3008), 0x00001234u);
     cpu_set_pc(sys2, 0);
-    sys2->cpu.trap_depth = 0;
+    sys2->cpu->trap_depth = 0;
     cpu_step(sys2);
-    check_eq(sys2->cpu.trap_depth, 0, "EXIT with a readable link does not trap");
-    check_eq(sys2->cpu.PC, 0x00001234u, "EXIT returns to the link address");
-    check_eq(sys2->cpu.SF, 0x00003000u, "and SF is the frame base");
+    check_eq(sys2->cpu->trap_depth, 0, "EXIT with a readable link does not trap");
+    check_eq(sys2->cpu->PC, 0x00001234u, "EXIT returns to the link address");
+    check_eq(sys2->cpu->SF, 0x00003000u, "and SF is the frame base");
     free_system(sys2);
     free_system(sys);
 }
@@ -9995,29 +9995,29 @@ static void test_iret_restores_the_whole_psr(void)
      * IRET clears it, and the ACR bits are rewritten by the ring restore. */
     const uint32_t psr = (2u << PSR_ACS_SHIFT) | (3u << PSR_CC_SHIFT) | (0xABu << PSR_PM_SHIFT);
 
-    sys->cpu.PSR    = psr;
-    sys->cpu.cc     = 3;
-    sys->cpu.PC     = 0x00002000;
+    sys->cpu->PSR    = psr;
+    sys->cpu->cc     = 3;
+    sys->cpu->PC     = 0x00002000;
     cpu_set_acr(sys, 9);
-    sys->cpu.PSR = (sys->cpu.PSR & ~(uint32_t)(PSR_ACR_MASK << PSR_ACR_SHIFT)) | (9u << PSR_ACR_SHIFT);
+    sys->cpu->PSR = (sys->cpu->PSR & ~(uint32_t)(PSR_ACR_MASK << PSR_ACR_SHIFT)) | (9u << PSR_ACR_SHIFT);
     cpu_raise_trap(sys, VECT_ACR_VIOLATION, 0x00004000);
 
     mem_write32_phys(sys, mmu_translate(sys, 0x5000), ext_word(OP_IRET, 0, 0));
     cpu_set_pc(sys, 0x5000);
     cpu_step(sys);
 
-    check_eq((sys->cpu.PSR >> PSR_PM_SHIFT) & PSR_PM_MASK, 0xAB,
+    check_eq((sys->cpu->PSR >> PSR_PM_SHIFT) & PSR_PM_MASK, 0xAB,
              "IRET restored the program mask (PSR bits 16-23)");
-    check_eq((sys->cpu.PSR >> PSR_CC_SHIFT) & PSR_CC_MASK, 3,
+    check_eq((sys->cpu->PSR >> PSR_CC_SHIFT) & PSR_CC_MASK, 3,
              "IRET restored the condition code held in the PSR (bits 28-29)");
-    check_eq((sys->cpu.PSR >> PSR_ACS_SHIFT) & PSR_ACS_MASK, 2,
+    check_eq((sys->cpu->PSR >> PSR_ACS_SHIFT) & PSR_ACS_MASK, 2,
              "IRET restored the accumulator size (bits 30-31)");
     check(cpu_get_acs(sys) != 0, "the accumulator width after IRET is not the invalid 0");
-    check_eq(sys->cpu.cc, (sys->cpu.PSR >> PSR_CC_SHIFT) & PSR_CC_MASK,
+    check_eq(sys->cpu->cc, (sys->cpu->PSR >> PSR_CC_SHIFT) & PSR_CC_MASK,
              "cpu_set_cc's two copies of the condition code agree after IRET");
-    check_eq(sys->cpu.ACC_SIZE, cpu_acc_size_bytes(sys),
+    check_eq(sys->cpu->ACC_SIZE, cpu_acc_size_bytes(sys),
              "ACC_SIZE agrees with the restored ACS");
-    check_eq(sys->cpu.ACC_SIZE, 8, "a 64-bit accumulator is 8 bytes wide after IRET");
+    check_eq(sys->cpu->ACC_SIZE, 8, "a 64-bit accumulator is 8 bytes wide after IRET");
     free_system(sys);
 }
 
@@ -10043,21 +10043,21 @@ static void test_d_bit_is_cleared_by_an_extension(void)
 
     system_t *sys = make_system();
     mem_write32_phys(sys, NOP_AT, ext_word(OP_NOP, 0, 0));
-    sys->cpu.TOS = BASE; sys->cpu.SF = BASE + 0x100; sys->cpu.LNB = BASE;
+    sys->cpu->TOS = BASE; sys->cpu->SF = BASE + 0x100; sys->cpu->LNB = BASE;
     mem_write32_phys(sys, BASE + 0xFC, NOP_AT);          /* ESEX pops this (the top item, below SF) and jumps to it */
 
     /* ESEX: arms D and redirects PC to the extension word. */
     cpu_set_pc(sys, CODE);
     mem_write32_phys(sys, CODE, ESEX_WORD);
     cpu_step(sys);
-    check_eq(sys->cpu.PC, NOP_AT, "ESEX jumped to the popped address");
-    check((sys->cpu.PSR & PSR_D) != 0, "ESEX armed the D bit");
+    check_eq(sys->cpu->PC, NOP_AT, "ESEX jumped to the popped address");
+    check((sys->cpu->PSR & PSR_D) != 0, "ESEX armed the D bit");
 
     /* NOP takes the EXTENSION path.  D must be consumed by it. */
-    sys->cpu.pc_written = false;
+    sys->cpu->pc_written = false;
     cpu_step(sys);
-    check_eq(sys->cpu.PC, NOP_AT + 4, "the extension executed and advanced PC");
-    check_eq((sys->cpu.PSR & PSR_D) != 0, 0u,
+    check_eq(sys->cpu->PC, NOP_AT + 4, "the extension executed and advanced PC");
+    check_eq((sys->cpu->PSR & PSR_D) != 0, 0u,
              "an extension instruction consumes the D bit, not the one after it");
     #undef ESEX_WORD
     free_system(sys);
@@ -10086,23 +10086,23 @@ static void test_handled_traps_do_not_accumulate(void)
         /* An illegal opcode traps; the IRET at the vector's target returns. */
         mem_write32_phys(sys, mmu_translate(sys, 0), (uint32_t)OP_HALT << 24);
         cpu_set_acr(sys, 9);                      /* above HALT's ring-0 threshold */
-        sys->cpu.pc_written = false;
+        sys->cpu->pc_written = false;
         cpu_step(sys);
-        if (sys->cpu.halted) {
+        if (sys->cpu->halted) {
             check(false, "the machine halted on a handled trap");
             break;
         }
-        check_eq(sys->cpu.trap_depth, 1,
+        check_eq(sys->cpu->trap_depth, 1,
                  "one trap is outstanding after a program trap");
-        check_eq(sys->cpu.PC, TRAP_VEC_TARGET, "the trap reached the handler");
+        check_eq(sys->cpu->PC, TRAP_VEC_TARGET, "the trap reached the handler");
 
-        sys->cpu.pc_written = false;              /* IRET is privileged: we are at 0 */
+        sys->cpu->pc_written = false;              /* IRET is privileged: we are at 0 */
         cpu_step(sys);
-        if (round == 1) check_eq(sys->cpu.trap_depth, 0,
+        if (round == 1) check_eq(sys->cpu->trap_depth, 0,
                                  "returning from a trap pops the nesting");
     }
-    check(!sys->cpu.halted, "more handled traps than the depth bound still leaves a live machine");
-    check_eq(sys->cpu.trap_depth, 0, "no nesting is left after the last return");
+    check(!sys->cpu->halted, "more handled traps than the depth bound still leaves a live machine");
+    check_eq(sys->cpu->trap_depth, 0, "no nesting is left after the last return");
     free_system(sys);
 }
 
@@ -10140,7 +10140,7 @@ static void test_call_and_jlk_link_is_pc_plus_insn_len(void)
               pass ? "CALL 32-bit form decodes as 4 bytes"
                    : "CALL 16-bit form decodes as 2 bytes");
         mem_write32_phys(sys, mmu_translate(sys, 0), word);
-        sys->cpu.LNB = 0x00003000u; sys->cpu.SF = 0x00003040u;
+        sys->cpu->LNB = 0x00003000u; sys->cpu->SF = 0x00003040u;
         cpu_set_pc(sys, 0);
         cpu_step(sys);
         uint32_t link = mem_read32_phys(sys, mmu_translate(sys, 0x3000 + 8));
@@ -10193,7 +10193,7 @@ static void test_image_store_address_field_order(void)
     uint32_t v = 0;
 
     /* A block-0 CPU register is the bare line number: block 0, sub-block 0. */
-    sys->cpu.PSR = 0x0BADF00D;
+    sys->cpu->PSR = 0x0BADF00D;
     check(cpu_image_store_read(sys, 0x00000001u, &v),
           "PSR is image store line 1, address 0x00000001, and it reads back");
     check_eq(v, 0x0BADF00D, "0x00000001 is PSR -- EMAS reaches it as *LSS_(1)");
@@ -10215,43 +10215,43 @@ static void test_image_store_address_field_order(void)
           "X'6300' is sub-block 0x63 register 0 (Null, sheet 29) and it reads");
 
     /* Reserved within sub-block 0x60, per sheet 28: not a register at all. */
-    sys->cpu.trap_depth = 0; sys->cpu.halted = false;
+    sys->cpu->trap_depth = 0; sys->cpu->halted = false;
     check(!cpu_image_store_read(sys, 0x00006004u, &v),
           "OCP register 0x04 is not in sheet 28's list: a non existent location");
-    check_eq(sys->cpu.trap_depth, 1u, "so it is a program error, not a silent zero");
+    check_eq(sys->cpu->trap_depth, 1u, "so it is a program error, not a silent zero");
 
     /* Block 3 is the 64-bit external block.  Its SCU1 register model is
      * back-calculated from the EMAS 2900 bootstrap (see scu1.c and
      * Documentation/13-emulator-current-state.md), and only exists on SCU1
      * infrastructure.  This default configuration is not SCU1, so block 3 traps. */
-    sys->cpu.trap_depth = 0; sys->cpu.halted = false;
+    sys->cpu->trap_depth = 0; sys->cpu->halted = false;
     check(!cpu_image_store_read(sys, 0x60000000u, &v),
           "block 3 read remains unsupported until its external register protocol is known");
-    check_eq(sys->cpu.trap_depth, 1u, "an unsupported block-3 read is a program error");
+    check_eq(sys->cpu->trap_depth, 1u, "an unsupported block-3 read is a program error");
     img_grant_write(sys);
-    sys->cpu.trap_depth = 0; sys->cpu.halted = false;
+    sys->cpu->trap_depth = 0; sys->cpu->halted = false;
     check(!cpu_image_store_write(sys, 0x60000000u, 0x12345678u),
           "block 3 write is not given invented CFA/CCA semantics");
-    check_eq(sys->cpu.trap_depth, 1u, "an unsupported block-3 write is a program error");
+    check_eq(sys->cpu->trap_depth, 1u, "an unsupported block-3 write is a program error");
 
     /* Block 1 is RESERVED by 3.3.3 itself, so it is the honest "does not exist"
      * case now that 0x60, 0x63 and block 2 all work. */
-    sys->cpu.trap_depth = 0; sys->cpu.halted = false;
+    sys->cpu->trap_depth = 0; sys->cpu->halted = false;
     check(!cpu_image_store_read(sys, 0x20000001u, &v),
           "block 1 is reserved by 3.3.3 and is not implemented: a fault");
-    check_eq(sys->cpu.trap_depth, 1u, "and a non existent location is a program error");
+    check_eq(sys->cpu->trap_depth, 1u, "and a non existent location is a program error");
 
     /* Block number is C bits 29-31, so block 1 is 1u << 29. */
-    sys->cpu.trap_depth = 0; sys->cpu.halted = false;
+    sys->cpu->trap_depth = 0; sys->cpu->halted = false;
     check(!cpu_image_store_read(sys, (1u << 29) | 3u, &v),
           "block 1 is reserved (3.3.3) and is not implemented here");
-    check_eq(sys->cpu.trap_depth, 1u, "and reading it is a program error");
+    check_eq(sys->cpu->trap_depth, 1u, "and reading it is a program error");
 
     /* Reserved bits are C bits 16-28 (PSD 3-15, "must be zero"). */
-    sys->cpu.trap_depth = 0; sys->cpu.halted = false;
+    sys->cpu->trap_depth = 0; sys->cpu->halted = false;
     check(!cpu_image_store_read(sys, 3u | (1u << 16), &v),
           "C bits 16-28 are reserved and must be zero");
-    check_eq(sys->cpu.trap_depth, 1u, "so a non-zero reserved field faults too");
+    check_eq(sys->cpu->trap_depth, 1u, "so a non-zero reserved field faults too");
 
     /* And the whole register file is reachable at its real address, which is the
      * thing the mirror made impossible.  Only line 0 used to work. */
@@ -10361,10 +10361,10 @@ static void test_ocp_control_block(void)
     /* ---- the access classes sheet 28 gives ---- */
     check(cpu_image_store_read(sys, 0x00006006u, &v), "HKEYS (0x6006) reads");
     img_grant_write(sys);
-    sys->cpu.trap_depth = 0; sys->cpu.halted = false;
+    sys->cpu->trap_depth = 0; sys->cpu->halted = false;
     check(!cpu_image_store_write(sys, 0x00006006u, 0u),
           "HKEYS is the console hand switches, so writing it is refused");
-    check_eq(sys->cpu.trap_depth, 1u, "and 'write to read only' is a program error (3.4)");
+    check_eq(sys->cpu->trap_depth, 1u, "and 'write to read only' is a program error (3.4)");
 
     /* A plain data register round-trips. */
     img_grant_write(sys);
@@ -10382,15 +10382,15 @@ static void test_ocp_control_block(void)
     };
     for (unsigned i = 0; i < sizeof cases / sizeof cases[0]; i++) {
         system_t *t = make_system();
-        if (cases[i].psr_priv) t->cpu.PSR |= (1u << PSR_PRIV_SHIFT);
-        else                   t->cpu.PSR &= ~(1u << PSR_PRIV_SHIFT);
-        if (cases[i].isr) t->cpu.SSR |= SSR_ISR; else t->cpu.SSR &= ~SSR_ISR;
-        if (cases[i].dgw) t->cpu.SSR |= SSR_DGW; else t->cpu.SSR &= ~SSR_DGW;
-        t->cpu.trap_depth = 0; t->cpu.halted = false;
+        if (cases[i].psr_priv) t->cpu->PSR |= (1u << PSR_PRIV_SHIFT);
+        else                   t->cpu->PSR &= ~(1u << PSR_PRIV_SHIFT);
+        if (cases[i].isr) t->cpu->SSR |= SSR_ISR; else t->cpu->SSR &= ~SSR_ISR;
+        if (cases[i].dgw) t->cpu->SSR |= SSR_DGW; else t->cpu->SSR &= ~SSR_DGW;
+        t->cpu->trap_depth = 0; t->cpu->halted = false;
         bool r = cpu_image_store_write(t, 0x00006019u, 0xA5A5A5A5u);
         check(r == cases[i].ok, cases[i].what);
         if (!cases[i].ok)
-            check_eq(t->cpu.trap_depth, 1u,
+            check_eq(t->cpu->trap_depth, 1u,
                      "  ...and a refused image-store write is a program error");
         free_system(t);
     }
@@ -10399,12 +10399,12 @@ static void test_ocp_control_block(void)
      * PRIV only: CHOPSUPE's DT command writes the clock with a bare SSR interrupt mask. */
     {
         system_t *t = make_system();
-        t->cpu.PSR |= (1u << PSR_PRIV_SHIFT);
-        t->cpu.SSR &= ~(uint32_t)(SSR_ISR | SSR_DGW);
+        t->cpu->PSR |= (1u << PSR_PRIV_SHIFT);
+        t->cpu->SSR &= ~(uint32_t)(SSR_ISR | SSR_DGW);
         check(cpu_image_store_write(t, 0x0000600Au, 0x1u), "SIR needs PRIV only");
         check(cpu_image_store_write(t, 0x0000600Cu, 0x1u), "RTC X needs PRIV only");
         check(cpu_image_store_write(t, 0x0000600Du, 0x1u), "RTC Y needs PRIV only");
-        t->cpu.trap_depth = 0;
+        t->cpu->trap_depth = 0;
         check(!cpu_image_store_write(t, 0x00006019u, 0x1u), "but the Hamming log (diagnostic) still needs ISR and DGW");
         free_system(t);
     }
@@ -10454,9 +10454,9 @@ static void test_processor_characteristics_line(void)
     /* And the read-only rule still applies: 3.5.1 marks line 16 read only. */
     img_grant_write(sys);
     uint32_t before = sys->ocp_characteristics;
-    sys->cpu.trap_depth = 0; sys->cpu.halted = false;
+    sys->cpu->trap_depth = 0; sys->cpu->halted = false;
     check(!cpu_image_store_write(sys, 16u, 0u), "line 16 is read only");
-    check_eq(sys->cpu.trap_depth, 1u, "so writing it is a program error");
+    check_eq(sys->cpu->trap_depth, 1u, "so writing it is a program error");
     check_eq(sys->ocp_characteristics, before, "and it is unchanged");
     free_system(sys);
 }
@@ -10502,10 +10502,10 @@ static void test_block2_sac_and_trunk(void)
               "every 40PT register sheet 30 lists reads at its own address");
     }
     /* And one it does not list, which must fault. */
-    sys->cpu.trap_depth = 0; sys->cpu.halted = false;
+    sys->cpu->trap_depth = 0; sys->cpu->halted = false;
     check(!cpu_image_store_read(sys, B2REG(0x0A), &v),
           "40PT0AXX is not in sheet 30's list: a non existent location");
-    check_eq(sys->cpu.trap_depth, 1u, "so it is a program error (3.4)");
+    check_eq(sys->cpu->trap_depth, 1u, "so it is a program error (3.4)");
 
     /* ---- EMAS's sequence, in order ---- */
     img_grant_write(sys);
@@ -10554,10 +10554,10 @@ static void test_block2_sac_and_trunk(void)
 
     /* ---- the read-only register ---- */
     img_grant_write(sys);
-    sys->cpu.trap_depth = 0; sys->cpu.halted = false;
+    sys->cpu->trap_depth = 0; sys->cpu->halted = false;
     check(!cpu_image_store_write(sys, B2REG(0x09), 0u),
           "40PT09XX Function is READ ONLY per sheet 30");
-    check_eq(sys->cpu.trap_depth, 1u, "so writing it is a program error");
+    check_eq(sys->cpu->trap_depth, 1u, "so writing it is a program error");
 
     /* ---- the port and trunk actually select separate registers ---- */
     img_grant_write(sys);
@@ -10586,24 +10586,24 @@ static void test_block2_sac_and_trunk(void)
     check(cpu_image_store_read(sys, SACREG(0x01), &v), "44PX01XX reads");
     check(cpu_image_store_read(sys, SACREG(0x02), &v), "44PX02XX reads");
     check(cpu_image_store_read(sys, SACREG(0x04), &v), "44PX04XX reads");
-    sys->cpu.trap_depth = 0; sys->cpu.halted = false;
+    sys->cpu->trap_depth = 0; sys->cpu->halted = false;
     check(!cpu_image_store_read(sys, SACREG(0x03), &v),
           "44PX03XX is not in sheet 30's list: a fault");
-    check_eq(sys->cpu.trap_depth, 1u, "and a program error");
+    check_eq(sys->cpu->trap_depth, 1u, "and a program error");
     /* The SAC form is selected by bit 26, so 40P.. and 44P.. are not aliases. */
     check(cpu_image_store_read(sys, B2REG(0x0E), &v) && v == 0x11111111u,
           "the 40PT form and the 44PX form are distinguished by bit 26");
 
     /* ---- privilege: 9.1's gate applies here too ---- */
     system_t *t = make_system();
-    t->cpu.PSR |= (1u << PSR_PRIV_SHIFT); t->cpu.SSR |= SSR_ISR | SSR_DGW;
-    t->cpu.trap_depth = 0; t->cpu.halted = false;
+    t->cpu->PSR |= (1u << PSR_PRIV_SHIFT); t->cpu->SSR |= SSR_ISR | SSR_DGW;
+    t->cpu->trap_depth = 0; t->cpu->halted = false;
     check(cpu_image_store_write(t, B2REG(0x0E), 0u), "a granted block-2 write takes");
-    t->cpu.SSR &= ~SSR_DGW;
-    t->cpu.trap_depth = 0; t->cpu.halted = false;
+    t->cpu->SSR &= ~SSR_DGW;
+    t->cpu->trap_depth = 0; t->cpu->halted = false;
     check(!cpu_image_store_write(t, B2REG(0x0E), 0u),
           "and is refused without DGW, like every other image-store write");
-    check_eq(t->cpu.trap_depth, 1u, "as a program error");
+    check_eq(t->cpu->trap_depth, 1u, "as a program error");
     free_system(t);
 
     #undef B2REG
@@ -10916,20 +10916,20 @@ static void test_disc_io(void)
     check(ok, "the sector on disc holds exactly the bytes that crossed the boundary");
 
     /* Failures interrupt: an address beyond the drive, and a read past the end of a short image. */
-    sys->cpu.pending_interrupts &= ~(1u << INT_PRIO_DISC_DMA);
+    sys->cpu->pending_interrupts &= ~(1u << INT_PRIO_DISC_DMA);
     check(dcu2_execute_command(sys, DCU_CMD_READ_SEC, 0xFFFFFFFu, vbuf) != 0, "an address outside the drive is refused");
-    check((sys->cpu.pending_interrupts & (1u << INT_PRIO_DISC_DMA)) != 0u,
+    check((sys->cpu->pending_interrupts & (1u << INT_PRIO_DISC_DMA)) != 0u,
           "and the refusal raises the disc interrupt, so the guest is not left waiting");
     check((sys->dcu2.status & DCU_SSR_ERR) != 0, "with the error status set");
     check((sys->dcu2.status & DCU_SSR_BUSY) == 0, "and the controller is no longer busy");
 
-    sys->cpu.pending_interrupts &= ~(1u << INT_PRIO_DISC_DMA);
+    sys->cpu->pending_interrupts &= ~(1u << INT_PRIO_DISC_DMA);
     check(dcu2_execute_command(sys, DCU_CMD_READ_SEC, 3, vbuf) == 0, "sector 3 is accepted");
     /* Shorten the image under the controller: the read is accepted but the sector is not there. */
     FILE *t = fopen(image, "r+b");
     if (t) { check(ftruncate(fileno(t), 512 * 3) == 0, "truncate the image"); fclose(t); }
     for (int i = 0; i < 100; i++) { sys->master_beats++; dcu2_process_pending(sys); }
-    check((sys->cpu.pending_interrupts & (1u << INT_PRIO_DISC_DMA)) != 0u,
+    check((sys->cpu->pending_interrupts & (1u << INT_PRIO_DISC_DMA)) != 0u,
           "a sector missing from the image raises the disc interrupt");
     check((sys->dcu2.status & DCU_SSR_ERR) != 0 && (sys->dcu2.status & DCU_SSR_DMA_C) == 0,
           "with the error status and without a completion");
@@ -10954,14 +10954,14 @@ static void test_sio_disc_chain(void)
     system_t *sys = make_system();
     dcu2_init_with_drive(sys, DCU2_DRIVE_2812);
     check(dcu2_load_image(sys, image) == 0, "mount the SIO disc image");
-    sys->cpu.PSR |= (1u << PSR_PRIV_SHIFT);                     /* SIO is privileged */
+    sys->cpu->PSR |= (1u << PSR_PRIV_SHIFT);                     /* SIO is privileged */
 
     const uint32_t CHAIN = 0x3000, BUF = 0x9000, CODE = 0x6000;
     ccw_descriptor_t ccw; memset(&ccw, 0, sizeof ccw);
     ccw.cmd = CCW_CMD_DISC_READ; ccw.lba = 0; ccw.length = DCU2_SECTOR_SIZE; ccw.buffer_addr = BUF;
     for (size_t b = 0; b < sizeof ccw; b++) mem_write8_phys(sys, CHAIN + (uint32_t)b, ((uint8_t *)&ccw)[b]);
     mem_write8_phys(sys, BUF, 0xEE);
-    sys->cpu.PC = CODE;
+    sys->cpu->PC = CODE;
     mem_write32_phys(sys, CODE, cpu_extension_word(OP_SIO, CHAIN, 0));
     cpu_step(sys);
     for (int i = 0; i < 100; i++) { sys->master_beats++; dcu2_process_pending(sys); }
@@ -10971,11 +10971,11 @@ static void test_sio_disc_chain(void)
     /* The same chain with no media mounted: refused, and the chain stops (the buffer is not written). */
     dcu2_shutdown(sys);
     mem_write8_phys(sys, BUF, 0xEE);
-    sys->cpu.PC = CODE;
+    sys->cpu->PC = CODE;
     mem_write32_phys(sys, CODE, cpu_extension_word(OP_SIO, CHAIN, 0));
     cpu_step(sys);
     check_eq(mem_read8_phys(sys, BUF), (uint8_t)0xEE, "with no media the SIO leaves the buffer alone");
-    check((sys->cpu.pending_interrupts & (1u << INT_PRIO_DISC_DMA)) != 0u, "and the refusal raises the disc interrupt");
+    check((sys->cpu->pending_interrupts & (1u << INT_PRIO_DISC_DMA)) != 0u, "and the refusal raises the disc interrupt");
     free_system(sys);
     unlink(image);
 }
@@ -11366,18 +11366,18 @@ static void test_subblock63_multiprocessor(void)
     check(cpu_image_store_read(sys, 0x00006302u, &v), "6302 (System Error Interrupt) reads");
     check(cpu_image_store_read(sys, 0x00006303u, &v), "6303 (Multiprocessor interrupt) reads");
 
-    sys->cpu.trap_depth = 0; sys->cpu.halted = false;
+    sys->cpu->trap_depth = 0; sys->cpu->halted = false;
     check(!cpu_image_store_read(sys, 0x00006304u, &v),
           "6304 is not one of sheet 29's four locations: a fault");
-    check_eq(sys->cpu.trap_depth, 1u, "and a program error");
+    check_eq(sys->cpu->trap_depth, 1u, "and a program error");
 
     /* All four are read only, so a write is 'write to read only' under 3.4. */
     for (uint32_t reg = 0; reg < 4; reg++) {
         img_grant_write(sys);
-        sys->cpu.trap_depth = 0; sys->cpu.halted = false;
+        sys->cpu->trap_depth = 0; sys->cpu->halted = false;
         check(!cpu_image_store_write(sys, 0x00006300u | reg, 0u),
               "every sub-block 0x63 location refuses a write");
-        check_eq(sys->cpu.trap_depth, 1u, "as a program error");
+        check_eq(sys->cpu->trap_depth, 1u, "as a program error");
     }
 
     /* 6303 acknowledges: EMAS's "CLEAR & DISCARD". */
@@ -11427,7 +11427,7 @@ static void test_image_store_reads_through_loads(void)
         for (unsigned i = 0; i < 2; i++) {
             system_t *sys = make_system();
             cpu_set_acs(sys, 1);
-            sys->cpu.PSR = (sys->cpu.PSR & ~0x0FFFFFFCu) | (SEED_PSR & ~3u);
+            sys->cpu->PSR = (sys->cpu->PSR & ~0x0FFFFFFCu) | (SEED_PSR & ~3u);
             mem_write32_phys(sys, CODE, ISG(t[i].card, 1));   /* line 1 = PSR */
             /* Compare against the PSR as it stood BEFORE the step.  The load
              * itself then clears OV (5.1) and op_lss sets ACS = 1, and the
@@ -11436,15 +11436,15 @@ static void test_image_store_reads_through_loads(void)
             /* LSD sets ACS = 64 BEFORE the read (5.2), so the PSR it returns is
              * the post-ACS one; compare against what it must be rather than
              * against a snapshot taken earlier. */
-            const uint32_t seeded = sys->cpu.PSR;
+            const uint32_t seeded = sys->cpu->PSR;
             uint32_t want = (t[i].card == OP_LSD)
                           ? ((seeded & ~(uint32_t)3u << 30) | (2u << 30))
                           : seeded;
             cpu_set_pc(sys, CODE);
-            sys->cpu.trap_depth = 0;
+            sys->cpu->trap_depth = 0;
             cpu_step(sys);
-            check_eq(sys->cpu.trap_depth, 0, "mn.G 1 read no program error");
-            check_eq(sys->cpu.ACC, want,
+            check_eq(sys->cpu->trap_depth, 0, "mn.G 1 read no program error");
+            check_eq(sys->cpu->ACC, want,
                      "mn.G 1 loaded the PSR into ACC");
             (void)t[i].what;
             free_system(sys);
@@ -11452,14 +11452,14 @@ static void test_image_store_reads_through_loads(void)
     }
     {   /* LB puts it in B, which is the point of using it. */
         system_t *sys = make_system();
-        sys->cpu.PSR = (sys->cpu.PSR & ~0x0FFFFFFCu) | (SEED_PSR & ~3u);
+        sys->cpu->PSR = (sys->cpu->PSR & ~0x0FFFFFFCu) | (SEED_PSR & ~3u);
         mem_write32_phys(sys, CODE, ISG(OP_LB, 1));
-        const uint32_t before = sys->cpu.PSR;
+        const uint32_t before = sys->cpu->PSR;
         cpu_set_pc(sys, CODE);
-        sys->cpu.trap_depth = 0;
+        sys->cpu->trap_depth = 0;
         cpu_step(sys);
-        check_eq(sys->cpu.trap_depth, 0, "LB mn.G 1 read no program error");
-        check_eq(sys->cpu.B, before, "LB mn.G 1 loaded the PSR into B");
+        check_eq(sys->cpu->trap_depth, 0, "LB mn.G 1 read no program error");
+        check_eq(sys->cpu->B, before, "LB mn.G 1 loaded the PSR into B");
         free_system(sys);
     }
 
@@ -11468,14 +11468,14 @@ static void test_image_store_reads_through_loads(void)
      * read-only location is readable. ---- */
     {
         system_t *sys = make_system();          /* note: no img_grant_write */
-        sys->cpu.LNB = 0x0BADBEEFu;
+        sys->cpu->LNB = 0x0BADBEEFu;
         mem_write32_phys(sys, CODE, ISG(OP_LSS, 0));   /* line 0 = SSN/LNB */
         cpu_set_pc(sys, CODE);
-        sys->cpu.trap_depth = 0;
+        sys->cpu->trap_depth = 0;
         cpu_step(sys);
-        check_eq(sys->cpu.trap_depth, 0,
+        check_eq(sys->cpu->trap_depth, 0,
                  "mn.G 0 reads a READ ONLY line with no privilege at all (3.5.1)");
-        check(sys->cpu.ACC == 0x0BADBEEFu || sys->cpu.ACC == 0x0BADBEE0u,
+        check(sys->cpu->ACC == 0x0BADBEEFu || sys->cpu->ACC == 0x0BADBEE0u,
               "and it returned the LNB");
         free_system(sys);
     }
@@ -11483,15 +11483,15 @@ static void test_image_store_reads_through_loads(void)
     /* ---- `mn.GB` reaches a location B names, which is the 32-bit form ---- */
     {
         system_t *sys = make_system();
-        sys->cpu.PSR = (sys->cpu.PSR & ~0x0FFFFFFCu) | (SEED_PSR & ~3u);
-        sys->cpu.B   = 1u;                       /* image store address 1 = PSR */
+        sys->cpu->PSR = (sys->cpu->PSR & ~0x0FFFFFFCu) | (SEED_PSR & ~3u);
+        sys->cpu->B   = 1u;                       /* image store address 1 = PSR */
         mem_write32_phys(sys, CODE, ISB_(OP_LSS));
-        const uint32_t before = sys->cpu.PSR;
+        const uint32_t before = sys->cpu->PSR;
         cpu_set_pc(sys, CODE);
-        sys->cpu.trap_depth = 0;
+        sys->cpu->trap_depth = 0;
         cpu_step(sys);
-        check_eq(sys->cpu.trap_depth, 0, "mn.GB read no program error");
-        check_eq(sys->cpu.ACC, before, "mn.GB with B = 1 loaded the PSR");
+        check_eq(sys->cpu->trap_depth, 0, "mn.GB read no program error");
+        check_eq(sys->cpu->ACC, before, "mn.GB with B = 1 loaded the PSR");
         free_system(sys);
     }
 
@@ -11503,12 +11503,12 @@ static void test_image_store_reads_through_loads(void)
         system_t *sys = make_system();
         img_grant_write(sys);
         cpu_image_store_write(sys, 0x0000600Au, 0x0BAD0C0Du);   /* SIR */
-        sys->cpu.B = 0x0000600Au;
+        sys->cpu->B = 0x0000600Au;
         mem_write32_phys(sys, CODE, ISB_(OP_LSS));
         cpu_set_pc(sys, CODE);
-        sys->cpu.trap_depth = 0;
+        sys->cpu->trap_depth = 0;
         cpu_step(sys);
-        check_eq(sys->cpu.ACC, 0x0BAD0C0Du,
+        check_eq(sys->cpu->ACC, 0x0BAD0C0Du,
                  "mn.GB with B = 0x600A read the OCP control block's SIR");
         free_system(sys);
     }
@@ -11516,24 +11516,24 @@ static void test_image_store_reads_through_loads(void)
         system_t *sys = make_system();
         img_grant_write(sys);
         cpu_image_store_write(sys, 0x40000800u, 0x0BADDADDu);   /* 40PT0800 */
-        sys->cpu.B = 0x40000800u;
+        sys->cpu->B = 0x40000800u;
         mem_write32_phys(sys, CODE, ISB_(OP_LSS));
         cpu_set_pc(sys, CODE);
-        sys->cpu.trap_depth = 0;
+        sys->cpu->trap_depth = 0;
         cpu_step(sys);
-        check_eq(sys->cpu.ACC, 0x0BADDADDu,
+        check_eq(sys->cpu->ACC, 0x0BADDADDu,
                  "mn.GB with B = 0x40000800 read a BLOCK 2 trunk register");
         free_system(sys);
     }
     {
         system_t *sys = make_system();
         sys->img63.mp_interrupt = 0x0BADBADFu;
-        sys->cpu.B = 0x00006303u;
+        sys->cpu->B = 0x00006303u;
         mem_write32_phys(sys, CODE, ISB_(OP_LSS));
         cpu_set_pc(sys, CODE);
-        sys->cpu.trap_depth = 0;
+        sys->cpu->trap_depth = 0;
         cpu_step(sys);
-        check_eq(sys->cpu.ACC, 0x0BADBADFu, "mn.GB with B = 0x6303 read sub-block 0x63");
+        check_eq(sys->cpu->ACC, 0x0BADBADFu, "mn.GB with B = 0x6303 read sub-block 0x63");
         check(sys->img63.mp_interrupt == 0u, "and reading it cleared it");
         free_system(sys);
     }
@@ -11543,15 +11543,15 @@ static void test_image_store_reads_through_loads(void)
      * image-store read went on to raise a SECOND one from the memory path. ---- */
     {
         system_t *sys = make_system();
-        sys->cpu.ACC = 0x5A5A5A5Au;
-        sys->cpu.B   = 0x00006304u;             /* not one of sheet 29's four */
+        sys->cpu->ACC = 0x5A5A5A5Au;
+        sys->cpu->B   = 0x00006304u;             /* not one of sheet 29's four */
         mem_write32_phys(sys, CODE, ISB_(OP_LSS));
         cpu_set_pc(sys, CODE);
-        sys->cpu.trap_depth = 0;
+        sys->cpu->trap_depth = 0;
         cpu_step(sys);
-        check_eq(sys->cpu.trap_depth, 1,
+        check_eq(sys->cpu->trap_depth, 1,
                  "a non existent image-store location takes exactly ONE program error");
-        check_eq(sys->cpu.ACC, 0x5A5A5A5Au,
+        check_eq(sys->cpu->ACC, 0x5A5A5A5Au,
                  "and the load did not retire: ACC is unchanged");
         free_system(sys);
     }
@@ -11609,13 +11609,13 @@ static void test_image_store_reached_by_executing(void)
     {
         system_t *sys = make_system();
         img_grant_write(sys);
-        sys->cpu.B = 0x0000BEEFu;
+        sys->cpu->B = 0x0000BEEFu;
         mem_write32_phys(sys, CODE, ISG(OP_STB, 3));      /* image store line 3 */
         cpu_set_pc(sys, CODE);
-        sys->cpu.trap_depth = 0;
+        sys->cpu->trap_depth = 0;
         cpu_step(sys);
-        check_eq(sys->cpu.trap_depth, 0, "STB to an image store location raised no trap");
-        check_eq(sys->cpu.SSR, 0x0000BEEFu,
+        check_eq(sys->cpu->trap_depth, 0, "STB to an image store location raised no trap");
+        check_eq(sys->cpu->SSR, 0x0000BEEFu,
                  "STB (Store B, 7.3) put B into image store line 3, which is SSR");
         free_system(sys);
     }
@@ -11630,12 +11630,12 @@ static void test_image_store_reached_by_executing(void)
     {
         system_t *sys = make_system();
         img_grant_write(sys);
-        sys->cpu.B = 0x00040000u;
+        sys->cpu->B = 0x00040000u;
         mem_write32_phys(sys, CODE, ISG(OP_STB, 0x6000));  /* OCP register 0 = LSTB0 */
         cpu_set_pc(sys, CODE);
-        sys->cpu.trap_depth = 0;
+        sys->cpu->trap_depth = 0;
         cpu_step(sys);
-        check_eq(sys->cpu.trap_depth, 0, "STB to X'6000' by the N form raised no trap");
+        check_eq(sys->cpu->trap_depth, 0, "STB to X'6000' by the N form raised no trap");
         check_eq(sys->vm_table[sys->current_vm_index].stbr_local.seg_limit, 1,
                  "X'6000' loaded the segment table base register: limit 1, from "
                  "X'00040000'");
@@ -11652,13 +11652,13 @@ static void test_image_store_reached_by_executing(void)
     {
         system_t *sys = make_system();
         img_grant_write(sys);
-        sys->cpu.B = ISA;                                  /* 40PT0800 */
-        sys->cpu.ACC = 0x0000BEEFu;                       /* deliberately not B */
+        sys->cpu->B = ISA;                                  /* 40PT0800 */
+        sys->cpu->ACC = 0x0000BEEFu;                       /* deliberately not B */
         mem_write32_phys(sys, CODE, ISGB(OP_STB));
         cpu_set_pc(sys, CODE);
-        sys->cpu.trap_depth = 0;
+        sys->cpu->trap_depth = 0;
         cpu_step(sys);
-        check_eq(sys->cpu.trap_depth, 0, "STB through the B form raised no trap");
+        check_eq(sys->cpu->trap_depth, 0, "STB through the B form raised no trap");
         check_eq(sys->img_b2[2][5].control, ISA,
                  "the value STB wrote was B -- the location B names -- and not the ACC");
         free_system(sys);
@@ -11669,13 +11669,13 @@ static void test_image_store_reached_by_executing(void)
     {
         system_t *sys = make_system();
         img_grant_write(sys);
-        sys->cpu.B = ISA;
-        sys->cpu.ACC = 3u;
+        sys->cpu->B = ISA;
+        sys->cpu->ACC = 3u;
         mem_write32_phys(sys, CODE, ISGB(OP_ST));
         cpu_set_pc(sys, CODE);
-        sys->cpu.trap_depth = 0;
+        sys->cpu->trap_depth = 0;
         cpu_step(sys);
-        check_eq(sys->cpu.trap_depth, 0, "ST to a block 2 location raised no trap");
+        check_eq(sys->cpu->trap_depth, 0, "ST to a block 2 location raised no trap");
         check_eq(sys->img_b2[2][5].control, 3u,
                  "and 40PT0800 for port 2 trunk 5 took the ACC");
         free_system(sys);
@@ -11720,13 +11720,13 @@ static void test_image_store_reached_by_executing(void)
         /* Line 16, the processor characteristics, is a location whose value can be
          * planted exactly, so the round trip is unambiguous. */
         sys->ocp_characteristics = 0x11223344u;
-        sys->cpu.B = 16u;
+        sys->cpu->B = 16u;
         mem_write32_phys(sys, CODE, ISGB(OP_LB));
         cpu_set_pc(sys, CODE);
-        sys->cpu.trap_depth = 0;
+        sys->cpu->trap_depth = 0;
         cpu_step(sys);
-        check_eq(sys->cpu.trap_depth, 0, "LB from an image store location raised no trap");
-        check_eq(sys->cpu.B, 0x11223344u,
+        check_eq(sys->cpu->trap_depth, 0, "LB from an image store location raised no trap");
+        check_eq(sys->cpu->B, 0x11223344u,
                  "LB read image store line 16 and put the processor "
                  "characteristics into B");
         free_system(sys);
@@ -11777,10 +11777,10 @@ static void test_subblock40_p4_control_block(void)
      * sits at 0x00000FDC -- and then a refused access raises program errors until the
      * depth bound halts the machine.  That is correct emulation of a kernel loading
      * a garbage table, and it is the same trap as before. */
-    sys->cpu.trap_depth = 0; sys->cpu.halted = false;
+    sys->cpu->trap_depth = 0; sys->cpu->halted = false;
     check(!cpu_image_store_read(sys, 0x00004015u, &v),
           "sub-block 0x40 line 0x15 is not one EMAS names: a non existent location");
-    check_eq(sys->cpu.trap_depth, 1u, "so a program error");
+    check_eq(sys->cpu->trap_depth, 1u, "so a program error");
 
     /* ---- the segment table base registers, which is the point of the block ----
      * "Load PSTB" is X'4029' on a P4 and X'6003' on a P2/P3. */
@@ -11909,17 +11909,17 @@ static void test_ocp_sheet28_access_classes(void)
 
         /* 0x09 (broadcast system error) is write-only on the sheet but EMAS reads it (com40s ISWORD2=(X'6009')): it reads 0. */
         if (sheet[i].reg == 0x09) can_read = true;
-        sys->cpu.trap_depth = 0; sys->cpu.halted = false;
+        sys->cpu->trap_depth = 0; sys->cpu->halted = false;
         bool r = cpu_image_store_read(sys, addr, &v);
         check(r == can_read, sheet[i].name);
         if (!can_read && sheet[i].want != IMG_RESV && sheet[i].want != IMG_UNDEF)
-            check_eq(sys->cpu.trap_depth, 1u, "  ...and a refused read is a program error");
+            check_eq(sys->cpu->trap_depth, 1u, "  ...and a refused read is a program error");
 
-        sys->cpu.trap_depth = 0; sys->cpu.halted = false;
+        sys->cpu->trap_depth = 0; sys->cpu->halted = false;
         bool w = cpu_image_store_write(sys, addr, 0x0BADF00Du);
         check(w == can_write, sheet[i].name);
         if (!can_write && sheet[i].want != IMG_RESV && sheet[i].want != IMG_UNDEF)
-            check_eq(sys->cpu.trap_depth, 1u, "  ...and a refused write is a program error");
+            check_eq(sys->cpu->trap_depth, 1u, "  ...and a refused write is a program error");
         free_system(sys);
     }
 
@@ -11929,11 +11929,11 @@ static void test_ocp_sheet28_access_classes(void)
         system_t *sys = make_system();
         uint32_t v = 0;
         img_grant_write(sys);
-        sys->cpu.trap_depth = 0; sys->cpu.halted = false;
+        sys->cpu->trap_depth = 0; sys->cpu->halted = false;
         check(!cpu_image_store_write(sys, 0x0000602Au, 0xFFFFFFFFu),
               "X'602A' is refused: sheet 28 says 0x25-0xFF Not defined");
-        check_eq(sys->cpu.trap_depth, 1u, "as a program error, even though EMAS writes it");
-        sys->cpu.trap_depth = 0; sys->cpu.halted = false;
+        check_eq(sys->cpu->trap_depth, 1u, "as a program error, even though EMAS writes it");
+        sys->cpu->trap_depth = 0; sys->cpu->halted = false;
         check(!cpu_image_store_read(sys, 0x0000602Au, &v), "and it does not read");
         free_system(sys);
     }
@@ -12244,14 +12244,14 @@ static void test_trap_frame_survives_a_relocated_segment(void)
     uint32_t code = mmu_translate(sys, 0x7000);
     mem_write32_phys(sys, code, (uint32_t)OP_HALT << 24);
     cpu_set_acr(sys, 9);
-    sys->cpu.ACC = 0x0BADF00Du;
-    sys->cpu.B   = 0x0C0FFEE0u;
-    sys->cpu.DR  = 0x0000D00Du;
+    sys->cpu->ACC = 0x0BADF00Du;
+    sys->cpu->B   = 0x0C0FFEE0u;
+    sys->cpu->DR  = 0x0000D00Du;
     cpu_set_pc(sys, 0x7000);
-    sys->cpu.trap_depth = 0;
+    sys->cpu->trap_depth = 0;
     cpu_step(sys);
-    check(sys->cpu.trap_depth > 0, "the privileged opcode trapped from ring 9");
-    check_eq(sys->cpu.PC, TRAP_VEC_TARGET, "and reached the handler");
+    check(sys->cpu->trap_depth > 0, "the privileged opcode trapped from ring 9");
+    check_eq(sys->cpu->PC, TRAP_VEC_TARGET, "and reached the handler");
 
     /* The frame must be at the RELOCATED address, and hold the caller's registers. */
     check_eq(mem_read32_phys(sys, want_phys + TRAP_OFFSET_SAVED_PC), 0x7000u,
@@ -12264,11 +12264,11 @@ static void test_trap_frame_survives_a_relocated_segment(void)
     /* And IRET gets it all back. */
     mem_write32_phys(sys, mmu_translate(sys, TRAP_VEC_TARGET), ext_word(OP_IRET, 0, 0));
     cpu_set_pc(sys, TRAP_VEC_TARGET);
-    sys->cpu.pc_written = false;
+    sys->cpu->pc_written = false;
     cpu_step(sys);
-    check_eq(sys->cpu.ACC, 0x0BADF00Du, "IRET restored ACC through the relocated segment");
-    check_eq(sys->cpu.B,   0x0C0FFEE0u, "and B");
-    check_eq(sys->cpu.DR,  0x0000D00Du, "and DR");
+    check_eq(sys->cpu->ACC, 0x0BADF00Du, "IRET restored ACC through the relocated segment");
+    check_eq(sys->cpu->B,   0x0C0FFEE0u, "and B");
+    check_eq(sys->cpu->DR,  0x0000D00Du, "and DR");
     free_system(sys);
 }
 
@@ -12385,38 +12385,38 @@ static void test_faulting_arithmetic_does_not_retire(void)
     for (unsigned i = 0; i < sizeof h / sizeof h[0]; i++) {
         system_t *sys = make_system();
         /* Seed every register the group could touch, so any write is visible. */
-        sys->cpu.ACC = 0x11111111u;
-        sys->cpu.ACC_HI = 0x22222222u;
-        sys->cpu.B = 0x33333333u;
-        sys->cpu.DR = 0x44444444u;
-        sys->cpu.cc = 1u;
-        sys->cpu.IT = 0x55555555u;
-        sys->cpu.IC = 0x66666666u;
-        sys->cpu.PSR = PSR_OV;               /* so an OV clear would show */
-        const uint32_t acc0 = sys->cpu.ACC, acc_hi0 = sys->cpu.ACC_HI;
-        const uint32_t b0 = sys->cpu.B, dr0 = sys->cpu.DR;
-        const uint32_t cc0 = sys->cpu.cc, it0 = sys->cpu.IT, ic0 = sys->cpu.IC;
+        sys->cpu->ACC = 0x11111111u;
+        sys->cpu->ACC_HI = 0x22222222u;
+        sys->cpu->B = 0x33333333u;
+        sys->cpu->DR = 0x44444444u;
+        sys->cpu->cc = 1u;
+        sys->cpu->IT = 0x55555555u;
+        sys->cpu->IC = 0x66666666u;
+        sys->cpu->PSR = PSR_OV;               /* so an OV clear would show */
+        const uint32_t acc0 = sys->cpu->ACC, acc_hi0 = sys->cpu->ACC_HI;
+        const uint32_t b0 = sys->cpu->B, dr0 = sys->cpu->DR;
+        const uint32_t cc0 = sys->cpu->cc, it0 = sys->cpu->IT, ic0 = sys->cpu->IC;
         /* PSR is compared with PSR_PLI masked out, because the trap legitimately
          * SETS that bit -- it is the emulator's "a PLI trap is being taken" marker,
          * not an effect of the instruction.  Everything else must be untouched. */
-        const uint32_t psr0 = sys->cpu.PSR & ~(uint32_t)PSR_PLI;
+        const uint32_t psr0 = sys->cpu->PSR & ~(uint32_t)PSR_PLI;
 
         uint32_t word = (((h[i].card >> 1) << 25 | (3u << 23)) | (2u << 18));   /* k"=0 k'=0 */
         mem_write32_phys(sys, mmu_translate(sys, 0), word);
-        sys->cpu.LNB = 0xFFFFFF00u;           /* segment 0x3FFF: no descriptor */
+        sys->cpu->LNB = 0xFFFFFF00u;           /* segment 0x3FFF: no descriptor */
         cpu_set_pc(sys, 0);
-        sys->cpu.trap_depth = 0;
+        sys->cpu->trap_depth = 0;
         cpu_step(sys);
 
-        check(sys->cpu.trap_depth > 0, "the unmapped operand trapped");
-        check_eq(sys->cpu.ACC, acc0, "ACC unchanged");
-        check_eq(sys->cpu.ACC_HI, acc_hi0, "ACC_HI unchanged");
-        check_eq(sys->cpu.B, b0, "B unchanged");
-        check_eq(sys->cpu.DR, dr0, "DR unchanged");
-        check_eq(sys->cpu.cc, cc0, "CC unchanged -- this is the one that was observable");
-        check_eq(sys->cpu.IT, it0, "IT unchanged");
-        check_eq(sys->cpu.IC, ic0, "IC unchanged");
-        check_eq(sys->cpu.PSR & ~(uint32_t)PSR_PLI, psr0,
+        check(sys->cpu->trap_depth > 0, "the unmapped operand trapped");
+        check_eq(sys->cpu->ACC, acc0, "ACC unchanged");
+        check_eq(sys->cpu->ACC_HI, acc_hi0, "ACC_HI unchanged");
+        check_eq(sys->cpu->B, b0, "B unchanged");
+        check_eq(sys->cpu->DR, dr0, "DR unchanged");
+        check_eq(sys->cpu->cc, cc0, "CC unchanged -- this is the one that was observable");
+        check_eq(sys->cpu->IT, it0, "IT unchanged");
+        check_eq(sys->cpu->IC, ic0, "IC unchanged");
+        check_eq(sys->cpu->PSR & ~(uint32_t)PSR_PLI, psr0,
                  "PSR otherwise unchanged, so OV was neither set nor cleared");
         free_system(sys);
         (void)h[i].name;
@@ -12469,18 +12469,18 @@ static void test_arithmetic_at_acs_64(void)
     {
         system_t *sys = make_system();
         cpu_set_acs(sys, 2);
-        sys->cpu.ACC_HI = 0xFFFFFFFFu; sys->cpu.ACC = 0u;
+        sys->cpu->ACC_HI = 0xFFFFFFFFu; sys->cpu->ACC = 0u;
         mem_write32_phys(sys, mmu_translate(sys, CELL), 0u);
         mem_write32_phys(sys, mmu_translate(sys, CELL + 4), 2u);
         mem_write32_phys(sys, mmu_translate(sys, CODE),
                          (((uint32_t)OP_IAD >> 1) << 25 | (3u << 23)) | (2u << 18) | 0u);
-        sys->cpu.LNB = CELL;   /* the form is (LNB + 0), so the operand is at CELL */
+        sys->cpu->LNB = CELL;   /* the form is (LNB + 0), so the operand is at CELL */
         cpu_set_pc(sys, CODE);
-        sys->cpu.trap_depth = 0;
+        sys->cpu->trap_depth = 0;
         cpu_step(sys);
-        check_eq(sys->cpu.trap_depth, 0, "IAD at ACS 64 did not trap");
-        check_eq(sys->cpu.ACC_HI, 1u, "IAD at ACS 64: 0xFFFFFFFF + 2 leaves ACC = 1");
-        check_eq(sys->cpu.ACC, 1u,
+        check_eq(sys->cpu->trap_depth, 0, "IAD at ACS 64 did not trap");
+        check_eq(sys->cpu->ACC_HI, 1u, "IAD at ACS 64: 0xFFFFFFFF + 2 leaves ACC = 1");
+        check_eq(sys->cpu->ACC, 1u,
                  "IAD at ACS 64: and the carry reached ACC_HI -- a 32-bit add into "
                  "the low word left ACC_HI at 0");
         free_system(sys);
@@ -12490,19 +12490,19 @@ static void test_arithmetic_at_acs_64(void)
     {
         system_t *sys = make_system();
         cpu_set_acs(sys, 2);
-        sys->cpu.ACC_HI = 0u; sys->cpu.ACC = 0u;
+        sys->cpu->ACC_HI = 0u; sys->cpu->ACC = 0u;
         mem_write32_phys(sys, mmu_translate(sys, CELL), 2u);        /* low  */
         mem_write32_phys(sys, mmu_translate(sys, CELL + 4), 3u);   /* high = 2^33 */
         mem_write32_phys(sys, mmu_translate(sys, CODE),
                          (((uint32_t)OP_IAD >> 1) << 25 | (3u << 23)) | (2u << 18) | 0u);
-        sys->cpu.LNB = CELL;
+        sys->cpu->LNB = CELL;
         cpu_set_pc(sys, CODE);
-        sys->cpu.trap_depth = 0;
+        sys->cpu->trap_depth = 0;
         cpu_step(sys);
-        check_eq(sys->cpu.ACC, 2u,
+        check_eq(sys->cpu->ACC, 2u,
                  "IAD at ACS 64: the operand's HIGH half was added -- a 32-bit read "
                  "gave 3 and nothing reached ACC_HI");
-        check_eq(sys->cpu.ACC_HI, 3u, "and the low half too");
+        check_eq(sys->cpu->ACC_HI, 3u, "and the low half too");
         free_system(sys);
     }
 
@@ -12510,17 +12510,17 @@ static void test_arithmetic_at_acs_64(void)
     {
         system_t *sys = make_system();
         cpu_set_acs(sys, 2);
-        sys->cpu.ACC_HI = 0u; sys->cpu.ACC = 2u;            /* ACC = 2^33 */
+        sys->cpu->ACC_HI = 0u; sys->cpu->ACC = 2u;            /* ACC = 2^33 */
         mem_write32_phys(sys, mmu_translate(sys, CELL), 0u);
         mem_write32_phys(sys, mmu_translate(sys, CELL + 4), 2u);
         mem_write32_phys(sys, mmu_translate(sys, CODE),
                          (((uint32_t)OP_ISB >> 1) << 25 | (3u << 23)) | (2u << 18) | 0u);
-        sys->cpu.LNB = CELL;   /* the form is (LNB + 0), so the operand is at CELL */
+        sys->cpu->LNB = CELL;   /* the form is (LNB + 0), so the operand is at CELL */
         cpu_set_pc(sys, CODE);
-        sys->cpu.trap_depth = 0;
+        sys->cpu->trap_depth = 0;
         cpu_step(sys);
-        check_eq(sys->cpu.ACC, 1u, "ISB at ACS 64: ACC_HI went from 2 to 1");
-        check_eq(sys->cpu.ACC_HI, 0xFFFFFFFEu, "and the low word borrowed correctly");
+        check_eq(sys->cpu->ACC, 1u, "ISB at ACS 64: ACC_HI went from 2 to 1");
+        check_eq(sys->cpu->ACC_HI, 0xFFFFFFFEu, "and the low word borrowed correctly");
         free_system(sys);
     }
 
@@ -12528,17 +12528,17 @@ static void test_arithmetic_at_acs_64(void)
     {
         system_t *sys = make_system();
         cpu_set_acs(sys, 2);
-        sys->cpu.ACC_HI = 0u; sys->cpu.ACC = 1u;            /* ACC = 2^32 */
+        sys->cpu->ACC_HI = 0u; sys->cpu->ACC = 1u;            /* ACC = 2^32 */
         mem_write32_phys(sys, mmu_translate(sys, CELL), 0u);
         mem_write32_phys(sys, mmu_translate(sys, CELL + 4), 2u);
         mem_write32_phys(sys, mmu_translate(sys, CODE),
                          (((uint32_t)OP_IMY >> 1) << 25 | (3u << 23)) | (2u << 18) | 0u);
-        sys->cpu.LNB = CELL;   /* the form is (LNB + 0), so the operand is at CELL */
+        sys->cpu->LNB = CELL;   /* the form is (LNB + 0), so the operand is at CELL */
         cpu_set_pc(sys, CODE);
-        sys->cpu.trap_depth = 0;
+        sys->cpu->trap_depth = 0;
         cpu_step(sys);
-        check_eq(sys->cpu.trap_depth, 0, "IMY at ACS 64 did not trap");
-        check_eq(sys->cpu.ACC, 2u,
+        check_eq(sys->cpu->trap_depth, 0, "IMY at ACS 64 did not trap");
+        check_eq(sys->cpu->ACC, 2u,
                  "IMY at ACS 64: 2^32 * 2 = 2^33, so ACC_HI = 2 -- it used to be 0, "
                  "because the multiplicand came from ACC's low word");
         free_system(sys);
@@ -12550,17 +12550,17 @@ static void test_arithmetic_at_acs_64(void)
     for (int unsigned_op = 0; unsigned_op < 2; unsigned_op++) {
         system_t *sys = make_system();
         cpu_set_acs(sys, 2);
-        sys->cpu.ACC_HI = 0u; sys->cpu.ACC = 1u;            /* ACC = 2^32 */
+        sys->cpu->ACC_HI = 0u; sys->cpu->ACC = 1u;            /* ACC = 2^32 */
         mem_write32_phys(sys, mmu_translate(sys, CELL), 2u);
         mem_write32_phys(sys, mmu_translate(sys, CELL + 4), 0u);  /* OP = 2^33 */
         mem_write32_phys(sys, mmu_translate(sys, CODE),
                          (((unsigned_op ? (uint32_t)OP_UCP : (uint32_t)OP_ICP) >> 1) << 25 | (3u << 23))
                          | (2u << 18) | 0u);
-        sys->cpu.LNB = CELL;   /* the form is (LNB + 0), so the operand is at CELL */
+        sys->cpu->LNB = CELL;   /* the form is (LNB + 0), so the operand is at CELL */
         cpu_set_pc(sys, CODE);
-        sys->cpu.trap_depth = 0;
+        sys->cpu->trap_depth = 0;
         cpu_step(sys);
-        check_eq(sys->cpu.cc, 1u,
+        check_eq(sys->cpu->cc, 1u,
                  unsigned_op ? "UCP at ACS 64 compares the high halves: ACC < OP"
                              : "ICP at ACS 64 compares the high halves: ACC < OP");
         free_system(sys);
@@ -12577,16 +12577,16 @@ static void test_arithmetic_at_acs_64(void)
     for (int unsigned_op = 0; unsigned_op < 2; unsigned_op++) {
         system_t *sys = make_system();
         cpu_set_acs(sys, 1);
-        sys->cpu.ACC = (uint32_t)-1;                        /* -1, signed */
+        sys->cpu->ACC = (uint32_t)-1;                        /* -1, signed */
         mem_write32_phys(sys, mmu_translate(sys, CELL), 5u);
         mem_write32_phys(sys, mmu_translate(sys, CODE),
                          (((unsigned_op ? (uint32_t)OP_UCP : (uint32_t)OP_ICP) >> 1) << 25 | (3u << 23))
                          | (2u << 18) | 0u);
-        sys->cpu.LNB = CELL;
+        sys->cpu->LNB = CELL;
         cpu_set_pc(sys, CODE);
-        sys->cpu.trap_depth = 0;
+        sys->cpu->trap_depth = 0;
         cpu_step(sys);
-        check_eq(sys->cpu.cc, unsigned_op ? 2u : 1u,
+        check_eq(sys->cpu->cc, unsigned_op ? 2u : 1u,
                  unsigned_op ? "UCP (logical) compares the same bits UNSIGNED: "
                                "0xFFFFFFFF > 5, so CC = 2"
                              : "ICP (arithmetic) compares -1 < 5, so CC = 1 -- the "
@@ -12599,18 +12599,18 @@ static void test_arithmetic_at_acs_64(void)
     {
         system_t *sys = make_system();
         cpu_set_acs(sys, 2);
-        sys->cpu.ACC_HI = 0u; sys->cpu.ACC = 2u;            /* ACC = 2^33 */
+        sys->cpu->ACC_HI = 0u; sys->cpu->ACC = 2u;            /* ACC = 2^33 */
         mem_write32_phys(sys, mmu_translate(sys, CELL), 0u);  /* OP = 2        */
         mem_write32_phys(sys, mmu_translate(sys, CELL + 4), 2u);
         mem_write32_phys(sys, mmu_translate(sys, CODE),
                          (((uint32_t)OP_IDV >> 1) << 25 | (3u << 23)) | (2u << 18) | 0u);
-        sys->cpu.LNB = CELL;   /* the form is (LNB + 0), so the operand is at CELL */
+        sys->cpu->LNB = CELL;   /* the form is (LNB + 0), so the operand is at CELL */
         cpu_set_pc(sys, CODE);
-        sys->cpu.trap_depth = 0;
+        sys->cpu->trap_depth = 0;
         cpu_step(sys);
-        check_eq(sys->cpu.ACC, 1u,
+        check_eq(sys->cpu->ACC, 1u,
                  "IDV at ACS 64: 2^33 / 2 = 2^32, so ACC_HI = 1 -- it used to be 0");
-        check_eq(sys->cpu.ACC_HI, 0u, "and the low word is 0");
+        check_eq(sys->cpu->ACC_HI, 0u, "and the low word is 0");
         free_system(sys);
     }
 
@@ -12618,20 +12618,20 @@ static void test_arithmetic_at_acs_64(void)
     {
         system_t *sys = make_system();
         cpu_set_acs(sys, 2);
-        sys->cpu.ACC_HI = 0u; sys->cpu.ACC = 0x80000000u;   /* ACC = -2^63 */
+        sys->cpu->ACC_HI = 0u; sys->cpu->ACC = 0x80000000u;   /* ACC = -2^63 */
         mem_write32_phys(sys, mmu_translate(sys, CELL), (uint32_t)-1);
         mem_write32_phys(sys, mmu_translate(sys, CELL + 4), (uint32_t)-1);
         mem_write32_phys(sys, mmu_translate(sys, CODE),
                          (((uint32_t)OP_IDV >> 1) << 25 | (3u << 23)) | (2u << 18) | 0u);
-        sys->cpu.LNB = CELL;   /* the form is (LNB + 0), so the operand is at CELL */
-        sys->cpu.PSR &= ~(uint32_t)PSR_OV;
+        sys->cpu->LNB = CELL;   /* the form is (LNB + 0), so the operand is at CELL */
+        sys->cpu->PSR &= ~(uint32_t)PSR_OV;
         cpu_set_pc(sys, CODE);
-        sys->cpu.trap_depth = 0;
+        sys->cpu->trap_depth = 0;
         cpu_step(sys);
-        check((sys->cpu.PSR & PSR_OV) != 0,
+        check((sys->cpu->PSR & PSR_OV) != 0,
               "IDV at ACS 64: -2^63 / -1 sets OV rather than trapping the C "
               "division, which is undefined behaviour");
-        check_eq(sys->cpu.ACC, 0x80000000u,
+        check_eq(sys->cpu->ACC, 0x80000000u,
                  "and leaves ACC unaltered, as 9.18 says");
         free_system(sys);
     }
@@ -12640,15 +12640,15 @@ static void test_arithmetic_at_acs_64(void)
     {
         system_t *sys = make_system();
         cpu_set_acs(sys, 1);
-        sys->cpu.ACC = 100u;
+        sys->cpu->ACC = 100u;
         mem_write32_phys(sys, mmu_translate(sys, CELL), 7u);
         mem_write32_phys(sys, mmu_translate(sys, CODE),
                          (((uint32_t)OP_IAD >> 1) << 25 | (3u << 23)) | (2u << 18) | 0u);
-        sys->cpu.LNB = CELL;   /* the form is (LNB + 0), so the operand is at CELL */
+        sys->cpu->LNB = CELL;   /* the form is (LNB + 0), so the operand is at CELL */
         cpu_set_pc(sys, CODE);
-        sys->cpu.trap_depth = 0;
+        sys->cpu->trap_depth = 0;
         cpu_step(sys);
-        check_eq(sys->cpu.ACC, 107u, "IAD at ACS 32 is unchanged: 100 + 7");
+        check_eq(sys->cpu->ACC, 107u, "IAD at ACS 32 is unchanged: 100 + 7");
         free_system(sys);
     }
 }
@@ -12732,10 +12732,10 @@ static void test_short_form_operand_forms(void)
         system_t *sys = make_system();
         mem_write32_phys(sys, CODE, SHORT(OP_LB, 0, 24));      /* literal 24 */
         cpu_set_pc(sys, CODE);
-        sys->cpu.trap_depth = 0;
+        sys->cpu->trap_depth = 0;
         cpu_step(sys);
-        check_eq(sys->cpu.trap_depth, 0, "a k = 0 short form did not trap");
-        check_eq(sys->cpu.B, 24u,
+        check_eq(sys->cpu->trap_depth, 0, "a k = 0 short form did not trap");
+        check_eq(sys->cpu->B, 24u,
                  "k = 0 is a literal: the operand is n itself, not a memory read");
         free_system(sys);
     }
@@ -12745,12 +12745,12 @@ static void test_short_form_operand_forms(void)
         system_t *sys = make_system();
         mem_write32_phys(sys, ITEM, 0x0BADF00Du);
         mem_write32_phys(sys, CODE, SHORT(OP_LB, 1, 0x10));
-        sys->cpu.LNB = LNB;
+        sys->cpu->LNB = LNB;
         cpu_set_pc(sys, CODE);
-        sys->cpu.trap_depth = 0;
+        sys->cpu->trap_depth = 0;
         cpu_step(sys);
-        check_eq(sys->cpu.trap_depth, 0, "`.L n` did not trap");
-        check_eq(sys->cpu.B, 0x0BADF00Du,
+        check_eq(sys->cpu->trap_depth, 0, "`.L n` did not trap");
+        check_eq(sys->cpu->B, 0x0BADF00Du,
                  "k = 1 is `.L n`: the operand is the CONTENTS of the item at "
                  "LNB+n, not the address");
         free_system(sys);
@@ -12767,12 +12767,12 @@ static void test_short_form_operand_forms(void)
         mem_write32_phys(sys, ITEM + 4, TARGET);        /* the address */
         mem_write32_phys(sys, TARGET, 0x0C0FFEE0u);
         mem_write32_phys(sys, CODE, SHORT(OP_LB, 2, 0x10));
-        sys->cpu.LNB = LNB;
+        sys->cpu->LNB = LNB;
         cpu_set_pc(sys, CODE);
-        sys->cpu.trap_depth = 0;
+        sys->cpu->trap_depth = 0;
         cpu_step(sys);
-        check_eq(sys->cpu.trap_depth, 0, "`.IL n` did not trap");
-        check_eq(sys->cpu.B, 0x0C0FFEE0u,
+        check_eq(sys->cpu->trap_depth, 0, "`.IL n` did not trap");
+        check_eq(sys->cpu->B, 0x0C0FFEE0u,
                  "k = 2 is `.IL n`: the operand came through the descriptor at "
                  "LNB+n, so it is the word the descriptor POINTS AT and not the one "
                  "it occupies");
@@ -12785,14 +12785,14 @@ static void test_short_form_operand_forms(void)
         mem_write32_phys(sys, ITEM, 0x11111111u);
         mem_write32_phys(sys, ITEM + 4, TARGET);
         mem_write32_phys(sys, TARGET, 0x22222222u);
-        sys->cpu.LNB = LNB;
+        sys->cpu->LNB = LNB;
         uint32_t got[3];
         for (uint32_t k = 0; k < 3u; k++) {
             mem_write32_phys(sys, CODE, SHORT(OP_LB, k, 0x10));
             cpu_set_pc(sys, CODE);
-            sys->cpu.trap_depth = 0;
+            sys->cpu->trap_depth = 0;
             cpu_step(sys);
-            got[k] = sys->cpu.B;
+            got[k] = sys->cpu->B;
         }
         check(got[0] == 0x10u && got[1] == 0x11111111u && got[2] == 0x22222222u,
               "one n and three k values give three different operands: the literal, "
@@ -12833,17 +12833,17 @@ static void test_asf_uses_its_operand_form(void)
     #define TOSFORM  ((((uint32_t)OP_ASF >> 1) << 25) | (3u << 23) | (0u << 21) \
                       | (6u << 18))
     #define RUN(w) do { mem_write32_phys(sys, CODE, (w)); cpu_set_pc(sys, CODE); \
-                        sys->cpu.trap_depth = 0; cpu_step(sys); } while (0)
+                        sys->cpu->trap_depth = 0; cpu_step(sys); } while (0)
 
     /* ---- the literal form, unchanged: the raw field IS the value ---- */
     {
         system_t *sys = make_system();
         /* Below the negative results below, so 4.6's "new SF > LNB" holds: cpu_init's
          * LNB is 0x3000, which a shrink past 0x3000 would (correctly) trap on. */
-        sys->cpu.LNB = 0x1000;
-        sys->cpu.SF = 0x3000;
+        sys->cpu->LNB = 0x1000;
+        sys->cpu->SF = 0x3000;
         RUN(LITA(5));
-        check_eq(sys->cpu.SF, 0x3014u, "a literal ASF adds its own N as a word count");
+        check_eq(sys->cpu->SF, 0x3014u, "a literal ASF adds its own N as a word count");
         /* The largest POSITIVE 18-bit count is 0x1FFFF, not 0x3FFFF: bit 17 is the
          * sign (PSD 6.3.2 note v) and `arith_operand` sign-extends from it, so
          * 0x3FFFF is -1.  A first version of this check asserted 0x3FFFF was a large
@@ -12855,26 +12855,26 @@ static void test_asf_uses_its_operand_form(void)
          * rejects it as a segment overflow and SF is left alone.  A handler that read
          * only the low half would add 0xFFFF and NOT error, so this is also a witness
          * that all 18 bits of N arrive. */
-        sys->cpu.SF = 0x3000;
+        sys->cpu->SF = 0x3000;
         RUN(LITA(0x1FFFFu));
-        check(sys->cpu.trap_depth > 0,
+        check(sys->cpu->trap_depth > 0,
               "a count beyond the 16-bit segment (0x1FFFF) is a segment overflow and "
               "traps");
         /* The LIVE SF is entry + 10, because cpu_push_trap_frame() advances it by the
          * frame size; the SF the instruction left is the frame's saved word. */
         uint32_t frame_sf = mem_read32_phys(sys,
-                                            sys->cpu.system_stack_ptr + TRAP_OFFSET_SF);
+                                            sys->cpu->system_stack_ptr + TRAP_OFFSET_SF);
         check_eq(frame_sf, 0x3000u,
                  "and SF is UNALTERED, as 4.6 says; a low-half-only reader would have "
                  "added 0xFFFF");
-        sys->cpu.LNB = 0x1000;               /* the trap frame moved LNB to the entry SF */
-        sys->cpu.SF = 0x3000;
+        sys->cpu->LNB = 0x1000;               /* the trap frame moved LNB to the entry SF */
+        sys->cpu->SF = 0x3000;
         RUN(LITA(0x3FFFFu));
-        check_eq(sys->cpu.SF, 0x2FFCu,
+        check_eq(sys->cpu->SF, 0x2FFCu,
                  "0x3FFFF has bit 17 set, so it is -1 and SF goes DOWN");
-        sys->cpu.SF = 0x3000;
+        sys->cpu->SF = 0x3000;
         RUN(LITA(0x3FC00u));          /* -1024 as an 18-bit signed field */
-        check_eq(sys->cpu.SF, 0x3000u - 4096u, "a negative count subtracts");
+        check_eq(sys->cpu->SF, 0x3000u - 4096u, "a negative count subtracts");
         free_system(sys);
     }
 
@@ -12883,11 +12883,11 @@ static void test_asf_uses_its_operand_form(void)
      * "B" from "the word at B". */
     {
         system_t *sys = make_system();
-        sys->cpu.B  = 4;                       /* ADVANCE BY B WORDS */
-        sys->cpu.SF = 0x3000;
+        sys->cpu->B  = 4;                       /* ADVANCE BY B WORDS */
+        sys->cpu->SF = 0x3000;
         mem_write32_phys(sys, CELL, 0x7FFFFFFFu);   /* junk at address B */
         RUN(BFORM);
-        check_eq(sys->cpu.SF, 0x3010u,
+        check_eq(sys->cpu->SF, 0x3010u,
                  "ASF B advances by B's VALUE (4 words), not by the contents of the "
                  "word at address B");
         free_system(sys);
@@ -12897,10 +12897,10 @@ static void test_asf_uses_its_operand_form(void)
     {
         system_t *sys = make_system();
         mem_write32_phys(sys, CELL, 7u);       /* `.L 0` reads the item at LNB + 0 */
-        sys->cpu.LNB = CELL;
-        sys->cpu.SF  = 0x3000;
+        sys->cpu->LNB = CELL;
+        sys->cpu->SF  = 0x3000;
         RUN(LNFORM(0));
-        check_eq(sys->cpu.SF, 0x301Cu,
+        check_eq(sys->cpu->SF, 0x301Cu,
                  "`ASF .L n` advances by the item's CONTENTS -- it used to advance by "
                  "the displacement n, which is 0 here");
         free_system(sys);
@@ -12909,12 +12909,12 @@ static void test_asf_uses_its_operand_form(void)
     /* ---- the TOS clause: "If the operand involves TOS, SF is decremented first" ---- */
     {
         system_t *sys = make_system();
-        sys->cpu.TOS = 0x3000;               /* the cell read is 0 (calloc) */
-        sys->cpu.SF  = 0x3010;
+        sys->cpu->TOS = 0x3000;               /* the cell read is 0 (calloc) */
+        sys->cpu->SF  = 0x3010;
         RUN(TOSFORM);
         /* 0x3010 - 1 word = 0x300F.  It was 0x300C: the decrement was written as
          * `base -= 4`, a BYTE address's worth, while SF counts words. */
-        check_eq(sys->cpu.SF, 0x300Cu,
+        check_eq(sys->cpu->SF, 0x300Cu,
                  "an ASF through TOS decrements SF by one word before adjusting it");
         free_system(sys);
     }
@@ -12922,21 +12922,21 @@ static void test_asf_uses_its_operand_form(void)
     /* ---- and the literal form does NOT, so the clause is a real distinction ---- */
     {
         system_t *sys = make_system();
-        sys->cpu.SF = 0x3010;
+        sys->cpu->SF = 0x3010;
         RUN(LITA(5));
-        check_eq(sys->cpu.SF, 0x3024u, "a literal ASF does not decrement SF first");
+        check_eq(sys->cpu->SF, 0x3024u, "a literal ASF does not decrement SF first");
         free_system(sys);
     }
 
     /* ---- CC is unaltered (4.6) ---- */
     {
         system_t *sys = make_system();
-        sys->cpu.SF = 0x3000;
-        sys->cpu.cc = 3;
-        sys->cpu.PSR = (sys->cpu.PSR & ~(uint32_t)(PSR_CC_MASK << PSR_CC_SHIFT))
+        sys->cpu->SF = 0x3000;
+        sys->cpu->cc = 3;
+        sys->cpu->PSR = (sys->cpu->PSR & ~(uint32_t)(PSR_CC_MASK << PSR_CC_SHIFT))
                        | (3u << PSR_CC_SHIFT);
         RUN(LITA(5));
-        check_eq(sys->cpu.cc, 3u, "ASF leaves CC unaltered, as 4.6 says");
+        check_eq(sys->cpu->cc, 3u, "ASF leaves CC unaltered, as 4.6 says");
         free_system(sys);
     }
     #undef LITA
@@ -12968,16 +12968,16 @@ static void test_sf_counts_words(void)
     #define LITW(op, n) ((((uint32_t)(op) >> 1) << 25) | (3u << 23) | (0u << 21) \
                         | (0u << 18) | (((uint32_t)(n) & 0x3FFFFu)))
     #define GO(s, w) do { mem_write32_phys((s), CODE, (w)); cpu_set_pc((s), CODE); \
-                         (s)->cpu.trap_depth = 0; cpu_step((s)); } while (0)
+                         (s)->cpu->trap_depth = 0; cpu_step((s)); } while (0)
 
     /* ---- 6.10 ESEX: "SF is decremented by 1 word" ---- */
     {
         system_t *sys = make_system();
-        sys->cpu.TOS = BASE; sys->cpu.SF = 0x3000; sys->cpu.LNB = BASE;
+        sys->cpu->TOS = BASE; sys->cpu->SF = 0x3000; sys->cpu->LNB = BASE;
         mem_write32_phys(sys, BASE, 0x00002000u);
-        const uint32_t before = sys->cpu.SF;
+        const uint32_t before = sys->cpu->SF;
         GO(sys, DIRECTW(OP_ESEX));
-        check_eq(sys->cpu.SF, before - 4u, "ESEX moves SF by one WORD");
+        check_eq(sys->cpu->SF, before - 4u, "ESEX moves SF by one WORD");
         free_system(sys);
     }
 
@@ -12987,10 +12987,10 @@ static void test_sf_counts_words(void)
         install_trap_vectors(sys);
         mem_write32_phys(sys, CODE, LITW(OP_HALT, 0));   /* privileged: traps */
         cpu_set_acr(sys, 9);
-        const uint32_t before = sys->cpu.SF;
+        const uint32_t before = sys->cpu->SF;
         GO(sys, LITW(OP_HALT, 0));
-        check(sys->cpu.trap_depth > 0, "the privileged opcode trapped");
-        check_eq(sys->cpu.SF, before + TRAP_FRAME_SIZE,
+        check(sys->cpu->trap_depth > 0, "the privileged opcode trapped");
+        check_eq(sys->cpu->SF, before + TRAP_FRAME_SIZE,
                  "a trap frame advances SF by TRAP_FRAME_SIZE/4 words -- 36 bytes is "
                  "nine words, and it used to advance by 36");
         free_system(sys);
@@ -13000,15 +13000,15 @@ static void test_sf_counts_words(void)
     {
         system_t *sys = make_system();
         mem_write32_phys(sys, CELL, 0x5A5A5A5Au);
-        sys->cpu.ACC = 0x0BADF00Du;
-        sys->cpu.SF = 0x3000;
-        sys->cpu.LNB = 0x2000;
+        sys->cpu->ACC = 0x0BADF00Du;
+        sys->cpu->SF = 0x3000;
+        sys->cpu->LNB = 0x2000;
         /* `.T`: the top-of-stack row, which is the one that moves SF on a store. */
         uint32_t w = ((((uint32_t)OP_ST >> 1) << 25) | (3u << 23) | (0u << 21) \
                      | (6u << 18));
-        sys->cpu.SF = CELL;
+        sys->cpu->SF = CELL;
         GO(sys, w);
-        check_eq(sys->cpu.SF, CELL + 4u,
+        check_eq(sys->cpu->SF, CELL + 4u,
                  "a 32-bit store through .T advances SF by one word (7.2)");
         free_system(sys);
     }
@@ -13018,13 +13018,13 @@ static void test_sf_counts_words(void)
         system_t *sys = make_system();
         cpu_set_acs(sys, 2);
         mem_write32_phys(sys, CELL, 0x5A5A5A5Au);
-        sys->cpu.ACC = 0x0BADF00Du; sys->cpu.ACC_HI = 0x0BADF00Eu;
-        sys->cpu.SF = 0x3000;
+        sys->cpu->ACC = 0x0BADF00Du; sys->cpu->ACC_HI = 0x0BADF00Eu;
+        sys->cpu->SF = 0x3000;
         uint32_t w = ((((uint32_t)OP_ST >> 1) << 25) | (3u << 23) | (0u << 21) \
                      | (6u << 18));
-        sys->cpu.SF = CELL;
+        sys->cpu->SF = CELL;
         GO(sys, w);
-        check_eq(sys->cpu.SF, CELL + 8u,
+        check_eq(sys->cpu->SF, CELL + 8u,
                  "a 64-bit store through .T advances SF by TWO words -- ACS is a word "
                  "count too");
         free_system(sys);
@@ -13061,24 +13061,24 @@ static void test_trap_return_restores_sf_and_lnb_separately(void)
         mem_write32_phys(sys, mmu_translate(sys, 0x7000),
                          (uint32_t)OP_HALT << 24);
         cpu_set_acr(sys, 9);
-        sys->cpu.LNB = cases[i].lnb;
-        sys->cpu.SF  = cases[i].sf;
+        sys->cpu->LNB = cases[i].lnb;
+        sys->cpu->SF  = cases[i].sf;
         cpu_set_pc(sys, 0x7000);
-        sys->cpu.trap_depth = 0;
+        sys->cpu->trap_depth = 0;
         cpu_step(sys);
-        check(sys->cpu.trap_depth > 0, "the privileged opcode trapped");
+        check(sys->cpu->trap_depth > 0, "the privileged opcode trapped");
 
         /* Return through the vector's target. */
         mem_write32_phys(sys, mmu_translate(sys, TRAP_VEC_TARGET),
                          ext_word(OP_IRET, 0, 0));
         cpu_set_pc(sys, TRAP_VEC_TARGET);
-        sys->cpu.pc_written = false;
+        sys->cpu->pc_written = false;
         cpu_step(sys);
 
-        check_eq(sys->cpu.LNB, cases[i].lnb, cases[i].what);
-        check_eq(sys->cpu.SF, cases[i].sf,
+        check_eq(sys->cpu->LNB, cases[i].lnb, cases[i].what);
+        check_eq(sys->cpu->SF, cases[i].sf,
                  "and SF came back as it was, from the frame's own word");
-        check(sys->cpu.SF > sys->cpu.LNB,
+        check(sys->cpu->SF > sys->cpu->LNB,
               "SFL.md 10.6: SF must always be GREATER than LNB -- IRET used to set "
               "SF = LNB, which is exactly the equality the invariant forbids");
         free_system(sys);
@@ -13098,16 +13098,16 @@ static void fp_case(const char *what, unsigned op, unsigned acs, const uint32_t 
 {
     const uint32_t CODE = 0x00006000, CELL = 0x00001000;
     system_t *sys = make_system();
-    cpu_set_acs(sys, (uint8_t)acs); sys->cpu.LNB = CELL;
-    sys->cpu.ACC = acc[0]; sys->cpu.ACC_HI = acc[1]; sys->cpu.ACC_Q2 = acc[2]; sys->cpu.ACC_Q3 = acc[3];
+    cpu_set_acs(sys, (uint8_t)acs); sys->cpu->LNB = CELL;
+    sys->cpu->ACC = acc[0]; sys->cpu->ACC_HI = acc[1]; sys->cpu->ACC_Q2 = acc[2]; sys->cpu->ACC_Q3 = acc[3];
     for (unsigned i = 0; i < nop; i++) mem_write32_phys(sys, CELL + 4u * i, operand[i]);
     mem_write32_phys(sys, CODE, ((uint32_t)(op >> 1) << 25) | (3u << 23) | (2u << 18) | (CELL >> 18));
-    cpu_set_pc(sys, CODE); sys->cpu.trap_depth = 0; cpu_step(sys);
-    const uint32_t got[4] = { sys->cpu.ACC, sys->cpu.ACC_HI, sys->cpu.ACC_Q2, sys->cpu.ACC_Q3 };
+    cpu_set_pc(sys, CODE); sys->cpu->trap_depth = 0; cpu_step(sys);
+    const uint32_t got[4] = { sys->cpu->ACC, sys->cpu->ACC_HI, sys->cpu->ACC_Q2, sys->cpu->ACC_Q3 };
     const unsigned words = want_acs == 1 ? 1u : want_acs == 2 ? 2u : 4u;
     check_eq(cpu_get_acs(sys), want_acs, what);
     for (unsigned i = 0; i < words; i++) check_eq(got[i], want[i], what);
-    if (want_cc >= 0) check_eq(sys->cpu.cc, (uint32_t)want_cc, what);
+    if (want_cc >= 0) check_eq(sys->cpu->cc, (uint32_t)want_cc, what);
     free_system(sys);
 }
 
@@ -13118,13 +13118,13 @@ static void test_tch_with_bound_check_masked(void)
     system_t *sys = make_system();
     mem_write32_phys(sys, STR, 0x41150000u);                  /* 'A', NL */
     mem_write32_phys(sys, TABLE, 0x00000400u);                /* bit X'15' set */
-    sys->cpu.DR = 0x18000002u; sys->cpu.DR_HI = STR;          /* two bytes */
-    sys->cpu.ACC = 0x00000000u; sys->cpu.ACC_HI = TABLE; cpu_set_acs(sys, 2);
-    sys->cpu.PSR |= 0x04u << PSR_PM_SHIFT;
+    sys->cpu->DR = 0x18000002u; sys->cpu->DR_HI = STR;          /* two bytes */
+    sys->cpu->ACC = 0x00000000u; sys->cpu->ACC_HI = TABLE; cpu_set_acs(sys, 2);
+    sys->cpu->PSR |= 0x04u << PSR_PM_SHIFT;
     mem_write32_phys(sys, CODE, ((uint32_t)(0x80u >> 1) << 25) | (1u << 24));   /* TCH %L=DR */
-    cpu_set_pc(sys, CODE); sys->cpu.trap_depth = 0; cpu_step(sys);
-    check_eq(sys->cpu.cc, 1u, "TCH masked: the marked byte is found");
-    check_eq(sys->cpu.DR_HI, STR + 1u, "TCH masked: DR is left at that byte");
+    cpu_set_pc(sys, CODE); sys->cpu->trap_depth = 0; cpu_step(sys);
+    check_eq(sys->cpu->cc, 1u, "TCH masked: the marked byte is found");
+    check_eq(sys->cpu->DR_HI, STR + 1u, "TCH masked: DR is left at that byte");
     free_system(sys);
 }
 
@@ -13134,16 +13134,16 @@ static void test_decimal_128(void)
     const uint32_t CODE = 0x00006000;
     #define LIT(op, n) (((uint32_t)((op) >> 1) << 25) | (((uint32_t)(n) & 0x7Fu) << 16))   /* 16-bit literal form */
     system_t *sys = make_system();
-    cpu_set_acs(sys, 2); sys->cpu.ACC = 0xFFFFFFFFu; sys->cpu.ACC_HI = (uint32_t)-1234567;
+    cpu_set_acs(sys, 2); sys->cpu->ACC = 0xFFFFFFFFu; sys->cpu->ACC_HI = (uint32_t)-1234567;
     mem_write32_phys(sys, CODE, LIT(OP_CDEC, 0));
-    cpu_set_pc(sys, CODE); sys->cpu.trap_depth = 0; cpu_step(sys);
+    cpu_set_pc(sys, CODE); sys->cpu->trap_depth = 0; cpu_step(sys);
     check_eq(cpu_get_acs(sys), 3, "CDEC at ACS 64 widens to 128");
-    check_eq(sys->cpu.ACC_Q3, 0x1234567Du, "CDEC -1234567: digits then the sign nibble, lowest word");
-    check_eq(sys->cpu.ACC | sys->cpu.ACC_HI | sys->cpu.ACC_Q2, 0u, "and zeros above");
+    check_eq(sys->cpu->ACC_Q3, 0x1234567Du, "CDEC -1234567: digits then the sign nibble, lowest word");
+    check_eq(sys->cpu->ACC | sys->cpu->ACC_HI | sys->cpu->ACC_Q2, 0u, "and zeros above");
     mem_write32_phys(sys, CODE, LIT(OP_DSH, 24));
-    cpu_set_pc(sys, CODE); sys->cpu.trap_depth = 0; cpu_step(sys);
-    check_eq(sys->cpu.ACC, 0x12345670u, "DSH 24 moves the digits to the top of 128 bits");
-    check_eq(sys->cpu.ACC_Q3, 0x0000000Du, "and leaves the sign nibble where it was");
+    cpu_set_pc(sys, CODE); sys->cpu->trap_depth = 0; cpu_step(sys);
+    check_eq(sys->cpu->ACC, 0x12345670u, "DSH 24 moves the digits to the top of 128 bits");
+    check_eq(sys->cpu->ACC_Q3, 0x0000000Du, "and leaves the sign nibble where it was");
     free_system(sys);
     #undef LIT
 }
@@ -13182,22 +13182,22 @@ static void test_hex_floating_point(void)
     {
         const uint32_t CODE = 0x00006000, CELL = 0x00001000;
         system_t *sys = make_system();
-        cpu_set_acs(sys, 1); sys->cpu.LNB = CELL; sys->cpu.ACC = 0xC1200000u;
+        cpu_set_acs(sys, 1); sys->cpu->LNB = CELL; sys->cpu->ACC = 0xC1200000u;
         mem_write32_phys(sys, CODE, ((uint32_t)(OP_FIX >> 1) << 25) | (3u << 23) | (2u << 18) | (CELL >> 18));
-        cpu_set_pc(sys, CODE); sys->cpu.trap_depth = 0; cpu_step(sys);
+        cpu_set_pc(sys, CODE); sys->cpu->trap_depth = 0; cpu_step(sys);
         check_eq(mem_read32_phys(sys, CELL), (uint32_t)-5, "FIX stores characteristic - 70");
-        check_eq(sys->cpu.ACC, 0xFFE00000u, "FIX leaves the negated fraction in ACC");
+        check_eq(sys->cpu->ACC, 0xFFE00000u, "FIX leaves the negated fraction in ACC");
         free_system(sys);
     }
     /* `FIX %B` puts the exponent in B (k = 3, k' = 0, k" = 7). */
     {
         const uint32_t CODE = 0x00006000;
         system_t *sys = make_system();
-        cpu_set_acs(sys, 2); sys->cpu.ACC = 0x41400000u; sys->cpu.ACC_HI = 0;
+        cpu_set_acs(sys, 2); sys->cpu->ACC = 0x41400000u; sys->cpu->ACC_HI = 0;
         mem_write32_phys(sys, CODE, ((uint32_t)(OP_FIX >> 1) << 25) | (3u << 23) | (7u << 18));
-        cpu_set_pc(sys, CODE); sys->cpu.trap_depth = 0; cpu_step(sys);
-        check_eq(sys->cpu.B, (uint32_t)-13, "FIX %B: the exponent goes to B");
-        check_eq(sys->cpu.ACC, 0x00400000u, "and the fraction stays in ACC");
+        cpu_set_pc(sys, CODE); sys->cpu->trap_depth = 0; cpu_step(sys);
+        check_eq(sys->cpu->B, (uint32_t)-13, "FIX %B: the exponent goes to B");
+        check_eq(sys->cpu->ACC, 0x00400000u, "and the fraction stays in ACC");
         free_system(sys);
     }
     #undef Q
@@ -13226,7 +13226,7 @@ static void test_modd_scaling_wraps_rather_than_overflowing(void)
     const uint32_t CODE = 0x00006000, CELL = 0x00001000;
     #define MODDW() ((((uint32_t)OP_MODD >> 1) << 25) | (3u << 23) | (0u << 21) \
                     | (2u << 18))
-    #define GO(s) do { cpu_set_pc((s), CODE); (s)->cpu.trap_depth = 0; \
+    #define GO(s) do { cpu_set_pc((s), CODE); (s)->cpu->trap_depth = 0; \
                        cpu_step((s)); } while (0)
 
     /* DR: bits 0-7 = type/size/USC/BCI, 8-31 = the 24-bit bound.  Type 0 with USC
@@ -13240,7 +13240,7 @@ static void test_modd_scaling_wraps_rather_than_overflowing(void)
     };
     for (unsigned i = 0; i < sizeof cases / sizeof cases[0]; i++) {
         system_t *sys = make_system();
-        sys->cpu.LNB = CELL;
+        sys->cpu->LNB = CELL;
         mem_write32_phys(sys, CELL, cases[i].mod);
         /* The descriptor's low word is Type (bits 0-1), Size (bits 2-4), Signed (5),
          * USC (6), BCI (7), Bound (8-31), and desc_size_of() at cpu.c:509 reads the
@@ -13251,15 +13251,15 @@ static void test_modd_scaling_wraps_rather_than_overflowing(void)
          * Type 0 and USC clear come out of this for free, and the caller scales only
          * when USC is clear. */
         uint32_t c = cases[i].sz & 0x07u;
-        sys->cpu.DR = ED((c & 4u) | ((c & 2u) << 2) | ((c & 1u) << 4));
-        sys->cpu.DR_HI = 0u;
+        sys->cpu->DR = ED((c & 4u) | ((c & 2u) << 2) | ((c & 1u) << 4));
+        sys->cpu->DR_HI = 0u;
         mem_write32_phys(sys, CODE, MODDW());
         GO(sys);
         /* The low 32 bits of mod * 2^k, computed the way the instruction means it. */
         unsigned k = (cases[i].sz == 4) ? 1u : (cases[i].sz == 5) ? 2u
                      : (cases[i].sz == 6) ? 3u : 4u;
         uint32_t want = (uint32_t)(cases[i].mod << k);
-        check_eq(sys->cpu.DR_HI, want, cases[i].what);
+        check_eq(sys->cpu->DR_HI, want, cases[i].what);
         free_system(sys);
     }
 
@@ -13267,13 +13267,13 @@ static void test_modd_scaling_wraps_rather_than_overflowing(void)
      * an ARITHMETIC shift, so a logical one would change the value. */
     {
         system_t *sys = make_system();
-        sys->cpu.LNB = CELL;
+        sys->cpu->LNB = CELL;
         mem_write32_phys(sys, CELL, (uint32_t)-64);
-        sys->cpu.DR = 0u;                    /* size 0, type 0: 3 places down */
-        sys->cpu.DR_HI = 0u;
+        sys->cpu->DR = 0u;                    /* size 0, type 0: 3 places down */
+        sys->cpu->DR_HI = 0u;
         mem_write32_phys(sys, CODE, MODDW());
         GO(sys);
-        check_eq((int32_t)sys->cpu.DR_HI, -8,
+        check_eq((int32_t)sys->cpu->DR_HI, -8,
                  "size 0 shifts a negative modifier down ARITHMETICALLY: -64 is -8, "
                  "not the 0xFFFFFFF8 a logical shift would give");
         free_system(sys);
@@ -13290,7 +13290,7 @@ static void test_modd_scaling_wraps_rather_than_overflowing(void)
  * this tree reads it, which is why it went unnoticed.
  *
  * The rule now uniform: a program error faults on the instruction, so the address is
- * `sys->cpu.PC`; an MMU fault passes the address it could not translate.  Which check
+ * `sys->cpu->PC`; an MMU fault passes the address it could not translate.  Which check
  * fired is still reported on stderr by the `fprintf` before each trap, so nothing was
  * traded away.
  *
@@ -13320,7 +13320,7 @@ static void test_trap_frame_fault_address_is_an_address(void)
         sites++;
         /* The third argument must be the faulting PC or a local holding it.  Anything
          * that looks like a bare opcode is the defect this guard exists to catch. */
-        bool ok = strstr(q, "sys->cpu.PC") != NULL
+        bool ok = strstr(q, "sys->cpu->PC") != NULL
                || strstr(q, ", pc)") != NULL
                || strstr(q, "vaddr") != NULL
                || strstr(q, "addr") != NULL
@@ -13347,9 +13347,9 @@ static void test_trap_frame_fault_address_is_an_address(void)
         const uint32_t CODE = 0x00006000;
         mem_write32_phys(sys, CODE, ((uint32_t)OP_ST >> 1) << 25 | (3u << 23));
         cpu_set_pc(sys, CODE);
-        sys->cpu.trap_depth = 0;
+        sys->cpu->trap_depth = 0;
         cpu_step(sys);
-        check(sys->cpu.trap_depth > 0, "the store to a literal trapped");
+        check(sys->cpu->trap_depth > 0, "the store to a literal trapped");
         uint32_t frame = mmu_translate(sys, SYSTEM_STACK_TOP - TRAP_FRAME_SIZE);
         check_eq(mem_read32_phys(sys, frame + TRAP_OFFSET_FAULT_ADDR), CODE,
                  "a store to a literal records the faulting PC");
@@ -13362,12 +13362,12 @@ static void test_trap_frame_fault_address_is_an_address(void)
         const uint32_t CODE = 0x00006000;
         mem_write32_phys(sys, CODE, ((uint32_t)OP_STB >> 1) << 25 | (3u << 23)
                                              | (3u << 21));
-        sys->cpu.B = 0x00006004u;              /* Reserved on sheet 28 */
+        sys->cpu->B = 0x00006004u;              /* Reserved on sheet 28 */
         cpu_set_pc(sys, CODE);
-        sys->cpu.trap_depth = 0;
+        sys->cpu->trap_depth = 0;
         img_grant_write(sys);
         cpu_step(sys);
-        check(sys->cpu.trap_depth > 0, "writing a Reserved OCP register trapped");
+        check(sys->cpu->trap_depth > 0, "writing a Reserved OCP register trapped");
         uint32_t frame = mmu_translate(sys, SYSTEM_STACK_TOP - TRAP_FRAME_SIZE);
         check_eq(mem_read32_phys(sys, frame + TRAP_OFFSET_FAULT_ADDR), CODE,
                  "and it records the faulting PC, not 0x60");
@@ -13382,11 +13382,11 @@ static void test_trap_frame_fault_address_is_an_address(void)
         const uint32_t bad = 64u << 18;
         mem_write32_phys(sys, CODE, ((uint32_t)OP_LSS >> 1) << 25 | (3u << 23)
                                              | (2u << 18));
-        sys->cpu.LNB = bad;
+        sys->cpu->LNB = bad;
         cpu_set_pc(sys, CODE);
-        sys->cpu.trap_depth = 0;
+        sys->cpu->trap_depth = 0;
         cpu_step(sys);
-        check(sys->cpu.trap_depth > 0, "the unmapped operand trapped");
+        check(sys->cpu->trap_depth > 0, "the unmapped operand trapped");
         uint32_t frame = mmu_translate(sys, SYSTEM_STACK_TOP - TRAP_FRAME_SIZE);
         /* The interrupt parameter is the address with the cause in its low 3 bits (1 = segment not available). */
         check_eq(mem_read32_phys(sys, frame + TRAP_OFFSET_FAULT_ADDR) & ~7u, bad & ~7u,
@@ -13427,8 +13427,8 @@ static void test_logical_group_at_acs_64(void)
      * 0-1 since the bit-order fix, so `PSR = 0` would set the INVALID width and the
      * instruction would refuse before doing anything. */
     #define GO(s, w) do { mem_write32_phys((s), CODE, (w)); cpu_set_pc((s), CODE); \
-                         (s)->cpu.trap_depth = 0; (s)->cpu.cc = 0xFF;          \
-                         (s)->cpu.PSR |= PSR_OV; cpu_step((s)); } while (0)
+                         (s)->cpu->trap_depth = 0; (s)->cpu->cc = 0xFF;          \
+                         (s)->cpu->PSR |= PSR_OV; cpu_step((s)); } while (0)
 
     /* ---- UAD: a carry out of the LOW word, which 32-bit arithmetic discarded ----
      * ACC = 0x00000000_FFFFFFFE and OP = 3: the true sum is 2^32 + 1, which FITS in
@@ -13437,16 +13437,16 @@ static void test_logical_group_at_acs_64(void)
     {
         system_t *sys = make_system();
         cpu_set_acs(sys, 2);
-        sys->cpu.LNB = CELL;
-        sys->cpu.ACC_HI = 0xFFFFFFFEu; sys->cpu.ACC = 0u;
+        sys->cpu->LNB = CELL;
+        sys->cpu->ACC_HI = 0xFFFFFFFEu; sys->cpu->ACC = 0u;
         mem_write32_phys(sys, CELL, 0u);
         mem_write32_phys(sys, CELL + 4, 3u);
         GO(sys, LW(OP_UAD));
-        check_eq(sys->cpu.ACC, 1u,
+        check_eq(sys->cpu->ACC, 1u,
                  "UAD at ACS 64: 0xFFFFFFFE + 3 carries into ACC_HI -- a 32-bit add "
                  "left it at 0 and the low word alone cannot show the difference");
-        check_eq(sys->cpu.ACC_HI, 1u, "and the low word is 1");
-        check_eq(sys->cpu.cc, 0u,
+        check_eq(sys->cpu->ACC_HI, 1u, "and the low word is 1");
+        check_eq(sys->cpu->cc, 0u,
                  "with CC = 0, because the sum FITS in 64 bits -- a carry means the "
                  "true sum exceeded the width");
         free_system(sys);
@@ -13455,12 +13455,12 @@ static void test_logical_group_at_acs_64(void)
     {
         system_t *sys = make_system();
         cpu_set_acs(sys, 2);
-        sys->cpu.LNB = CELL;
-        sys->cpu.ACC_HI = 0xFFFFFFFFu; sys->cpu.ACC = 0xFFFFFFFFu;
+        sys->cpu->LNB = CELL;
+        sys->cpu->ACC_HI = 0xFFFFFFFFu; sys->cpu->ACC = 0xFFFFFFFFu;
         mem_write32_phys(sys, CELL, 0u);
         mem_write32_phys(sys, CELL + 4, 2u);
         GO(sys, LW(OP_UAD));
-        check_eq(sys->cpu.cc, 2u, "UAD: CC = 2 when the sum exceeds the 64-bit width");
+        check_eq(sys->cpu->cc, 2u, "UAD: CC = 2 when the sum exceeds the 64-bit width");
         free_system(sys);
     }
 
@@ -13468,31 +13468,31 @@ static void test_logical_group_at_acs_64(void)
     {
         system_t *sys = make_system();
         cpu_set_acs(sys, 2);
-        sys->cpu.LNB = CELL;
-        sys->cpu.ACC_HI = 5u; sys->cpu.ACC = 1u;          /* ACC = 2^32 + 5 */
+        sys->cpu->LNB = CELL;
+        sys->cpu->ACC_HI = 5u; sys->cpu->ACC = 1u;          /* ACC = 2^32 + 5 */
         mem_write32_phys(sys, CELL, 0u);
         mem_write32_phys(sys, CELL + 4, 3u);
         GO(sys, LW(OP_USB));
-        check_eq(sys->cpu.ACC, 1u, "USB: (2^32+5) - 3 keeps the high word");
-        check_eq(sys->cpu.ACC_HI, 2u, "and leaves 2 in the low word");
-        check_eq(sys->cpu.cc, 0u, "with no borrow, so CC = 0");
+        check_eq(sys->cpu->ACC, 1u, "USB: (2^32+5) - 3 keeps the high word");
+        check_eq(sys->cpu->ACC_HI, 2u, "and leaves 2 in the low word");
+        check_eq(sys->cpu->cc, 0u, "with no borrow, so CC = 0");
 
         /* The reverse, chosen so the BORROW crosses the word boundary and a 32-bit
          * reverse subtract cannot show it: OP = 3 against ACC = 2^32 + 5.
          *   3 - (2^32+5) = -(2^32+2), which wraps to 0xFFFFFFFE_00000002.
          * A 32-bit reverse subtract sees 3 - 5 = -2 = 0xFFFFFFFE and stops there,
          * with the whole high half of the borrow missing. */
-        sys->cpu.ACC_HI = 5u; sys->cpu.ACC = 1u;
+        sys->cpu->ACC_HI = 5u; sys->cpu->ACC = 1u;
         mem_write32_phys(sys, CELL, 0u);
         mem_write32_phys(sys, CELL + 4, 3u);
         GO(sys, LW(OP_URSB));
         /* 3 - (2^32+5) = -4294967298, which wraps to 0xFFFFFFFEFFFFFFFE. */
-        check_eq(sys->cpu.ACC, 0xFFFFFFFEu,
+        check_eq(sys->cpu->ACC, 0xFFFFFFFEu,
                  "URSB: 3 - (2^32+5) = -4294967298, which wraps to "
                  "0xFFFFFFFE_FFFFFFFE -- a 32-bit reverse subtract sees only 3 - 5 and "
                  "cannot produce either half of that");
-        check_eq(sys->cpu.ACC_HI, 0xFFFFFFFEu, "and the low word is 0xFFFFFFFE");
-        check_eq(sys->cpu.cc, 1u, "with CC = 1 for the borrow");
+        check_eq(sys->cpu->ACC_HI, 0xFFFFFFFEu, "and the low word is 0xFFFFFFFE");
+        check_eq(sys->cpu->cc, 1u, "with CC = 1 for the borrow");
         free_system(sys);
     }
 
@@ -13500,15 +13500,15 @@ static void test_logical_group_at_acs_64(void)
     {
         system_t *sys = make_system();
         cpu_set_acs(sys, 2);
-        sys->cpu.LNB = CELL;
-        sys->cpu.ACC_HI = 0u; sys->cpu.ACC = 1u;          /* ACC = 2^32 */
+        sys->cpu->LNB = CELL;
+        sys->cpu->ACC_HI = 0u; sys->cpu->ACC = 1u;          /* ACC = 2^32 */
         mem_write32_phys(sys, CELL, 0u);
         mem_write32_phys(sys, CELL + 4, 0u);
         GO(sys, LW(OP_UCP));
-        check_eq(sys->cpu.cc, 2u,
+        check_eq(sys->cpu->cc, 2u,
                  "UCP at ACS 64 compares the high halves: 2^32 > 0 -- a 32-bit "
                  "comparison saw 0 = 0 and said equal");
-        check_eq(sys->cpu.ACC, 1u, "and a compare leaves ACC alone");
+        check_eq(sys->cpu->ACC, 1u, "and a compare leaves ACC alone");
         free_system(sys);
     }
 
@@ -13520,12 +13520,12 @@ static void test_logical_group_at_acs_64(void)
         for (unsigned i = 0; i < 3; i++) {
             system_t *sys = make_system();
             cpu_set_acs(sys, 2);
-            sys->cpu.LNB = CELL;
+            sys->cpu->LNB = CELL;
             /* ACC and the operand differ in BOTH words, so a 32-bit operation and a
              * 64-bit one give different answers and the check distinguishes them. */
             const uint64_t acc = 0xF0F0F0F0ull << 32 | 0x0F0F0F0Full;
             const uint64_t opv = 0x0F0F0F0Full << 32 | 0xF0F0F0F0ull;
-            sys->cpu.ACC_HI = (uint32_t)acc; sys->cpu.ACC = (uint32_t)(acc >> 32);
+            sys->cpu->ACC_HI = (uint32_t)acc; sys->cpu->ACC = (uint32_t)(acc >> 32);
             mem_write32_phys(sys, CELL, (uint32_t)(opv >> 32));
             mem_write32_phys(sys, CELL + 4, (uint32_t)opv);
             /* OV is already seeded set by GO. */
@@ -13536,11 +13536,11 @@ static void test_logical_group_at_acs_64(void)
                 case 1: want = acc | opv; break;
                 default: want = acc ^ opv; break;
             }
-            check_eq(sys->cpu.ACC, (uint32_t)(want >> 32),
+            check_eq(sys->cpu->ACC, (uint32_t)(want >> 32),
                      "the bitwise op reaches ACC_HI at ACS 64");
-            check_eq(sys->cpu.ACC_HI, (uint32_t)want,
+            check_eq(sys->cpu->ACC_HI, (uint32_t)want,
                      "and the low word too");
-            check_eq(sys->cpu.PSR & PSR_OV, 0u,
+            check_eq(sys->cpu->PSR & PSR_OV, 0u,
                      "and 9.27's OV' = 0 holds -- OR and NEQ did not clear it before");
             free_system(sys);
         }
@@ -13590,9 +13590,9 @@ static void test_unassigned_code_census(void)
         install_trap_vectors(t);
         mem_write32_phys(t, mmu_translate(t, CODE), (uint32_t)unassigned[i] << 24);
         cpu_set_pc(t, CODE);
-        t->cpu.trap_depth = 0;
+        t->cpu->trap_depth = 0;
         cpu_step(t);
-        check(t->cpu.trap_depth > 0,
+        check(t->cpu->trap_depth > 0,
               "an unassigned code traps as a program error in its PLAIN form");
         free_system(t);
     }
@@ -13628,7 +13628,7 @@ static void test_dot_IL_n_resolves_through_its_descriptor(void)
                        | ((uint32_t)(n) << 16))
     system_t *sys = make_system();
     cpu_set_acs(sys, 1);
-    sys->cpu.LNB = CELL;
+    sys->cpu->LNB = CELL;
     /* A descriptor at LNB+0: the word there is type/size/bound and the NEXT word up
      * is the address, which is what cpu_desc_from_store_or_dr() implements. */
     mem_write32_phys(sys, CELL, 0x00000000u);
@@ -13636,13 +13636,13 @@ static void test_dot_IL_n_resolves_through_its_descriptor(void)
     mem_write32_phys(sys, TARGET, 0x0BADF00Du);
     mem_write32_phys(sys, CODE, ILFORM(0));
     cpu_set_pc(sys, CODE);
-    sys->cpu.trap_depth = 0;
+    sys->cpu->trap_depth = 0;
     cpu_step(sys);
-    check_eq(sys->cpu.trap_depth, 0, "`.IL 0` did not trap");
-    check_eq(sys->cpu.B, 0x0BADF00Du,
+    check_eq(sys->cpu->trap_depth, 0, "`.IL 0` did not trap");
+    check_eq(sys->cpu->B, 0x0BADF00Du,
              "`.IL n` read through the descriptor at LNB+n, not the descriptor's own "
              "address -- the word AT LNB+n is 0, so a direct read would give 0");
-    check_eq(sys->cpu.insn_form, ADDR_ILN,
+    check_eq(sys->cpu->insn_form, ADDR_ILN,
              "and the decoded form records which one it was");
     free_system(sys);
     #undef ILFORM
@@ -13771,64 +13771,64 @@ static void test_mpsr_four_control_enables(void)
      * which for K = 1, N = 8 is 0x0088. */
     #define LNFORM(op, n) ((((uint32_t)(op) >> 1) << 25) | (1u << 23) \
                           | (((uint32_t)(n) & 0x7Fu) << 16))
-    #define GO(s) do { cpu_set_pc((s), CODE); (s)->cpu.trap_depth = 0; \
+    #define GO(s) do { cpu_set_pc((s), CODE); (s)->cpu->trap_depth = 0; \
                        cpu_step((s)); } while (0)
     system_t *sys = make_system();
     /* `.L 0`: the operand is the word at LNB + 0. */
     mem_write32_phys(sys, CODE, LNFORM(OP_MPSR, 0));
-    sys->cpu.LNB = CELL;
+    sys->cpu->LNB = CELL;
 
     /* ---- all four enables clear: writes nothing at all ---- */
     {
-        uint32_t psr0 = sys->cpu.PSR, cc0 = sys->cpu.cc;
+        uint32_t psr0 = sys->cpu->PSR, cc0 = sys->cpu->cc;
         mem_write32_phys(sys, CELL, 0x0000FF00u);      /* PM pattern, no enables */
         GO(sys);
-        check_eq(sys->cpu.PSR, psr0, "MPSR with all four enables clear writes nothing");
-        check_eq(sys->cpu.cc, cc0, "and leaves CC alone");
+        check_eq(sys->cpu->PSR, psr0, "MPSR with all four enables clear writes nothing");
+        check_eq(sys->cpu->cc, cc0, "and leaves CC alone");
     }
 
     /* ---- enable 24: PM pattern 1 bits are made 1 ---- */
     {
-        sys->cpu.PSR &= ~((uint32_t)PSR_PM_MASK << PSR_PM_SHIFT);
-        sys->cpu.LNB = CELL;
+        sys->cpu->PSR &= ~((uint32_t)PSR_PM_MASK << PSR_PM_SHIFT);
+        sys->cpu->LNB = CELL;
         mem_write32_phys(sys, CELL, 0x00000500u | (1u << 7));    /* pattern 0x05 */
         GO(sys);
-        check_eq((sys->cpu.PSR >> PSR_PM_SHIFT) & 0xFFu, 0x05u,
+        check_eq((sys->cpu->PSR >> PSR_PM_SHIFT) & 0xFFu, 0x05u,
                  "enable 24 makes the mask bits whose pattern bit is 1");
     }
 
     /* ---- enable 25: PM pattern 0 bits are made 0 ---- */
     {
-        sys->cpu.PSR |= 0xFFu << PSR_PM_SHIFT;         /* mask all ones */
-        sys->cpu.LNB = CELL;
+        sys->cpu->PSR |= 0xFFu << PSR_PM_SHIFT;         /* mask all ones */
+        sys->cpu->LNB = CELL;
         mem_write32_phys(sys, CELL, 0x00000500u | (1u << 6));    /* pattern 0x05 */
         GO(sys);
-        check_eq((sys->cpu.PSR >> PSR_PM_SHIFT) & 0xFFu, 0x05u,
+        check_eq((sys->cpu->PSR >> PSR_PM_SHIFT) & 0xFFu, 0x05u,
                  "enable 25 makes the mask bits whose pattern bit is ZERO clear");
     }
 
     /* ---- enable 26 overwrites CC; enable 27 overwrites ACS ---- */
     {
-        sys->cpu.LNB = CELL;
+        sys->cpu->LNB = CELL;
         mem_write32_phys(sys, CELL, (1u << 5) | (1u << 4) | (3u << 2) | (2u << 0));
-        sys->cpu.cc = 1u;
+        sys->cpu->cc = 1u;
         GO(sys);
-        check_eq(sys->cpu.cc, 3u, "enable 26 takes CC from operand bits 28-29");
+        check_eq(sys->cpu->cc, 3u, "enable 26 takes CC from operand bits 28-29");
         check_eq(cpu_get_acs(sys), 2u, "enable 27 takes ACS from operand bits 30-31");
     }
 
     /* ---- 13.7: setting ACS = 0 is a program error ---- */
     {
-        sys->cpu.trap_depth = 0;
-        uint32_t psr0 = sys->cpu.PSR;
-        sys->cpu.LNB = CELL;
+        sys->cpu->trap_depth = 0;
+        uint32_t psr0 = sys->cpu->PSR;
+        sys->cpu->LNB = CELL;
         mem_write32_phys(sys, CELL, (1u << 4) | (0u << 0));    /* ACS = 0 */
         GO(sys);
-        check(sys->cpu.trap_depth > 0, "MPSR setting ACS = 0 is a program error (13.7)");
+        check(sys->cpu->trap_depth > 0, "MPSR setting ACS = 0 is a program error (13.7)");
         /* PSR_PLI is masked out because the trap legitimately SETS it -- that is
          * this emulator's "a PLI trap is being taken" marker, not an effect of the
          * instruction.  (Same trap the earlier trap-frame test set.) */
-        check_eq(sys->cpu.PSR & ~(uint32_t)PSR_PLI, psr0 & ~(uint32_t)PSR_PLI,
+        check_eq(sys->cpu->PSR & ~(uint32_t)PSR_PLI, psr0 & ~(uint32_t)PSR_PLI,
                  "and PSR is otherwise left unaltered");
     }
 
@@ -13836,8 +13836,8 @@ static void test_mpsr_four_control_enables(void)
      * Read lowest-bit-first that is enable 24 (PM set), 25 (PM clear), 26 (CC) and
      * NOT 27, so ACS must be untouched -- which is what 5.10's note says. */
     {
-        sys->cpu.trap_depth = 0;
-        sys->cpu.LNB = CELL;
+        sys->cpu->trap_depth = 0;
+        sys->cpu->LNB = CELL;
         /* The digit string `1110` at PSD 24-27 is written leftmost-character-first,
          * so PSD 24 is 1 and PSD 27 is 0.  In the word's C-bit positions that is
          * C bits 7-4 = 1110 = 0xE0.  Writing 0xD0 (C bits 7,6,4) would instead set
@@ -13847,13 +13847,13 @@ static void test_mpsr_four_control_enables(void)
          *
          * PSD 28-29 are set to 2 (C bits 3-2) so enable 26 has something to copy. */
         mem_write32_phys(sys, CELL, 0x0000A500u | 0xE0u | (2u << 2));
-        sys->cpu.cc = 1u;
+        sys->cpu->cc = 1u;
         uint32_t acs0 = cpu_get_acs(sys);
         GO(sys);
-        check_eq(sys->cpu.trap_depth, 0, "the 1110 form does not trap");
-        check_eq((sys->cpu.PSR >> PSR_PM_SHIFT) & 0xFFu, 0xA5u,
+        check_eq(sys->cpu->trap_depth, 0, "the 1110 form does not trap");
+        check_eq((sys->cpu->PSR >> PSR_PM_SHIFT) & 0xFFu, 0xA5u,
                  "1110 sets enable 24 (PM pattern 1 bits made 1)");
-        check_eq(sys->cpu.cc, 2u,
+        check_eq(sys->cpu->cc, 2u,
                  "and enable 26 copies operand bits 28-29 into CC");
         check_eq(cpu_get_acs(sys), acs0,
                  "and ACS is untouched -- bit 27 is clear, which is exactly the "
@@ -13894,7 +13894,7 @@ static void test_descriptor_modifier_is_scaled_by_the_size_field(void)
      * than satisfy it. */
     #define DRDESC(size, usc) ED((uint32_t)(((size) & 4u) | (((size) & 2u) << 2) | (((size) & 1u) << 4)) | ((uint32_t)(usc) << 6) | (0x40u << 8))
     #define GO(s, w) do { mem_write32_phys((s), CODE, (w)); cpu_set_pc((s), CODE); \
-                         (s)->cpu.trap_depth = 0; cpu_step((s)); } while (0)
+                         (s)->cpu->trap_depth = 0; cpu_step((s)); } while (0)
 
     /* ACS = 1, so a load returns the addressed word.  The address is 0 so the
      * modifier lands it inside segment 0. */
@@ -13917,8 +13917,8 @@ static void test_descriptor_modifier_is_scaled_by_the_size_field(void)
         for (uint8_t usc = 0; usc < 2; usc++) {
             system_t *sys = make_system();
             cpu_set_acs(sys, 1);
-            sys->cpu.DR    = DRDESC(t[i].size, usc);
-            sys->cpu.DR_HI = 0x00000000u;
+            sys->cpu->DR    = DRDESC(t[i].size, usc);
+            sys->cpu->DR_HI = 0x00000000u;
             /* Two DIFFERENT words, so the value read says which offset the handler
              * used: one at the scaled address, one at the raw one. */
             /* For size 3 the scaled and raw addresses are the SAME, so there is
@@ -13929,7 +13929,7 @@ static void test_descriptor_modifier_is_scaled_by_the_size_field(void)
             GO(sys, DFORM(OP_L, 1, 0, t[i].mod));
             uint32_t want = usc ? MARK_RAW : MARK_SCALED;
             if (t[i].mod == t[i].scaled_off) want = MARK_SCALED;  /* identity */
-            check_eq(sys->cpu.ACC, want,
+            check_eq(sys->cpu->ACC, want,
                      usc ? "USC set: the modifier is unscaled"
                          : "USC clear: the modifier is scaled by the size field");
             free_system(sys);
@@ -13941,14 +13941,14 @@ static void test_descriptor_modifier_is_scaled_by_the_size_field(void)
     {
         system_t *sys = make_system();
         cpu_set_acs(sys, 1);
-        sys->cpu.DR    = DRDESC(5, 0);        /* 32-bit, USC clear */
-        sys->cpu.DR_HI = 0x00000000u;
+        sys->cpu->DR    = DRDESC(5, 0);        /* 32-bit, USC clear */
+        sys->cpu->DR_HI = 0x00000000u;
         /* modifier 2, so the scaled target is +8 and the raw one +2: far enough
          * apart that the two 32-bit words do not share a byte. */
         mem_write32_phys(sys, 0x00000008u, 0x11223344u);   /* the SCALED target */
         mem_write32_phys(sys, 0x00000002u, 0x55667788u);   /* the UNSCALED one */
         GO(sys, DFORM(OP_L, 1, 0, 2));
-        check_eq(sys->cpu.ACC, 0x11223344u,
+        check_eq(sys->cpu->ACC, 0x11223344u,
                  "a 32-bit item with USC clear is scaled two places up, so the "
                  "modifier reaches +8 rather than +2");
         free_system(sys);
@@ -13956,12 +13956,12 @@ static void test_descriptor_modifier_is_scaled_by_the_size_field(void)
     {
         system_t *sys = make_system();
         cpu_set_acs(sys, 1);
-        sys->cpu.DR    = DRDESC(5, 1);        /* 32-bit, USC SET */
-        sys->cpu.DR_HI = 0x00000000u;
+        sys->cpu->DR    = DRDESC(5, 1);        /* 32-bit, USC SET */
+        sys->cpu->DR_HI = 0x00000000u;
         mem_write32_phys(sys, 0x00000008u, 0x11223344u);
         mem_write32_phys(sys, 0x00000002u, 0x55667788u);
         GO(sys, DFORM(OP_L, 1, 0, 2));
-        check_eq(sys->cpu.ACC, 0x55667788u,
+        check_eq(sys->cpu->ACC, 0x55667788u,
                  "with USC SET the same modifier is unscaled and lands at +2");
         free_system(sys);
     }
@@ -14004,21 +14004,21 @@ static void test_acs_128_is_refused_by_the_unguarded_groups(void)
     for (unsigned i = 0; i < sizeof cases / sizeof cases[0]; i++) {
         system_t *sys = make_system();
         cpu_set_acs(sys, 3);
-        sys->cpu.ACC = 0x11112222u; sys->cpu.ACC_HI = 0x33334444u;
-        sys->cpu.trap_depth = 0;
+        sys->cpu->ACC = 0x11112222u; sys->cpu->ACC_HI = 0x33334444u;
+        sys->cpu->trap_depth = 0;
         mem_write32_phys(sys, CODE, ENC128(cases[i].code, 7u));
-        sys->cpu.PC = CODE;
+        sys->cpu->PC = CODE;
         cpu_step(sys);
         char msg[96];
         snprintf(msg, sizeof msg,
                  "%s at ACS = 128 takes the 13.0/13.5 program error", cases[i].name);
-        check(sys->cpu.trap_depth > 0, msg);
+        check(sys->cpu->trap_depth > 0, msg);
         snprintf(msg, sizeof msg,
                  "%s at ACS = 128 leaves ACC's low word unchanged", cases[i].name);
-        check_eq(sys->cpu.ACC, 0x11112222u, msg);
+        check_eq(sys->cpu->ACC, 0x11112222u, msg);
         snprintf(msg, sizeof msg,
                  "%s at ACS = 128 leaves ACC_HI unchanged", cases[i].name);
-        check_eq(sys->cpu.ACC_HI, 0x33334444u, msg);
+        check_eq(sys->cpu->ACC_HI, 0x33334444u, msg);
         free_system(sys);
     }
 
@@ -14026,12 +14026,12 @@ static void test_acs_128_is_refused_by_the_unguarded_groups(void)
      * with the same encoding has to reach the handler and compute. */
     system_t *sys = make_system();
     cpu_set_acs(sys, 1);
-    sys->cpu.ACC = 0x0000000Au; sys->cpu.trap_depth = 0;
+    sys->cpu->ACC = 0x0000000Au; sys->cpu->trap_depth = 0;
     mem_write32_phys(sys, CODE, ENC128(OP_IAD, 5u));
-    sys->cpu.PC = CODE;
+    sys->cpu->PC = CODE;
     cpu_step(sys);
-    check_eq(sys->cpu.trap_depth, 0u, "ACS = 32 does not take the ACS = 128 error");
-    check_eq(sys->cpu.ACC, 0x0000000Fu, "and IAD still computes at ACS = 32");
+    check_eq(sys->cpu->trap_depth, 0u, "ACS = 32 does not take the ACS = 128 error");
+    check_eq(sys->cpu->ACC, 0x0000000Fu, "and IAD still computes at ACS = 32");
     free_system(sys);
     #undef ENC128
 }
@@ -14068,23 +14068,23 @@ static void test_psd_93_bootstrap(void)
 
     cpu_bootstrap_psd_93(sys);
 
-    check_eq(sys->cpu.LNB, LNB, "PSD 9.3: line 0 comes from real word 32");
-    check_eq(sys->cpu.PSR, PSR, "PSD 9.3: line 1 comes from real word 33");
-    check_eq(sys->cpu.PC, PC,
+    check_eq(sys->cpu->LNB, LNB, "PSD 9.3: line 0 comes from real word 32");
+    check_eq(sys->cpu->PSR, PSR, "PSD 9.3: line 1 comes from real word 33");
+    check_eq(sys->cpu->PC, PC,
              "PSD 9.3: line 2 comes from real word 34 -- execution starts at the image's PC");
-    check_eq(sys->cpu.SSR, SSR, "PSD 9.3: line 3 comes from real word 35");
-    check_eq(sys->cpu.SF, SF, "PSD 9.3: line 4 comes from real word 36");
-    check_eq(sys->cpu.IT, IT, "PSD 9.3: line 5 comes from real word 37");
-    check_eq(sys->cpu.IC, IC, "PSD 9.3: line 6 comes from real word 38");
-    check_eq(sys->cpu.CTB, CTB, "PSD 9.3: line 7 comes from real word 39");
-    check_eq(sys->cpu.XNB, XNB, "PSD 9.3: line 8 comes from real word 40");
-    check_eq(sys->cpu.B, B, "PSD 9.3: line 9 comes from real word 41");
-    check_eq(sys->cpu.DR, DR, "PSD 9.3: line 10 comes from real word 42");
-    check_eq(sys->cpu.DR_HI, DRHI, "PSD 9.3: line 11 comes from real word 43");
-    check_eq(sys->cpu.ACC, v[14], "PSD 9.3: line 14 (A2) becomes ACC's high word");
-    check_eq(sys->cpu.ACC_HI, v[15], "PSD 9.3: line 15 (A3) becomes ACC's low word");
+    check_eq(sys->cpu->SSR, SSR, "PSD 9.3: line 3 comes from real word 35");
+    check_eq(sys->cpu->SF, SF, "PSD 9.3: line 4 comes from real word 36");
+    check_eq(sys->cpu->IT, IT, "PSD 9.3: line 5 comes from real word 37");
+    check_eq(sys->cpu->IC, IC, "PSD 9.3: line 6 comes from real word 38");
+    check_eq(sys->cpu->CTB, CTB, "PSD 9.3: line 7 comes from real word 39");
+    check_eq(sys->cpu->XNB, XNB, "PSD 9.3: line 8 comes from real word 40");
+    check_eq(sys->cpu->B, B, "PSD 9.3: line 9 comes from real word 41");
+    check_eq(sys->cpu->DR, DR, "PSD 9.3: line 10 comes from real word 42");
+    check_eq(sys->cpu->DR_HI, DRHI, "PSD 9.3: line 11 comes from real word 43");
+    check_eq(sys->cpu->ACC, v[14], "PSD 9.3: line 14 (A2) becomes ACC's high word");
+    check_eq(sys->cpu->ACC_HI, v[15], "PSD 9.3: line 15 (A3) becomes ACC's low word");
     /* And A0/A1, which map to nothing, must not have been folded in. */
-    check(sys->cpu.ACC != 0xBBBBBBBBu && sys->cpu.ACC_HI != 0xAAAAAAAAu,
+    check(sys->cpu->ACC != 0xBBBBBBBBu && sys->cpu->ACC_HI != 0xAAAAAAAAu,
           "PSD 9.3: A0/A1 are not the accumulator halves");
 
     /* Words 48-51, through the same decoder the image-store "Load PSTB"
@@ -14115,39 +14115,39 @@ static void test_psd_93_bootstrap(void)
  * tools/emas_asm.py -- the corpus's own encoder, not a guess. */
 static void act_dump_state(system_t *sys, uint32_t ssr)
 {
-    sys->cpu.LNB    = 0x00020000;
-    sys->cpu.PSR    = PSR_PRIV | (0x0Fu << PSR_PM_SHIFT);
-    sys->cpu.PC     = 0x00000123;
-    sys->cpu.SSR    = ssr;
-    sys->cpu.SF     = 0x00021000;
-    sys->cpu.IT     = 0x000000FE;
-    sys->cpu.IC     = 0x000000FD;
-    sys->cpu.CTB    = 0x0000000A;
-    sys->cpu.XNB    = 0x0000000B;
-    sys->cpu.B      = 0x11223344u;
-    sys->cpu.DR     = 0x00000005u;
-    sys->cpu.DR_HI  = 0x00000600u;
-    sys->cpu.ACC_HI = 0x99AABBCCu;
-    sys->cpu.ACC    = 0xDDEEFF00u;
+    sys->cpu->LNB    = 0x00020000;
+    sys->cpu->PSR    = PSR_PRIV | (0x0Fu << PSR_PM_SHIFT);
+    sys->cpu->PC     = 0x00000123;
+    sys->cpu->SSR    = ssr;
+    sys->cpu->SF     = 0x00021000;
+    sys->cpu->IT     = 0x000000FE;
+    sys->cpu->IC     = 0x000000FD;
+    sys->cpu->CTB    = 0x0000000A;
+    sys->cpu->XNB    = 0x0000000B;
+    sys->cpu->B      = 0x11223344u;
+    sys->cpu->DR     = 0x00000005u;
+    sys->cpu->DR_HI  = 0x00000600u;
+    sys->cpu->ACC_HI = 0x99AABBCCu;
+    sys->cpu->ACC    = 0xDDEEFF00u;
     cpu_dump_process_state(sys, 0, false);
 }
 
 static void act_scramble(system_t *sys, uint32_t operand)
 {
-    sys->cpu.LNB    = operand;      /* `.L 0` names the item at LNB+0 */
-    sys->cpu.PSR    = 0;            /* no PRIV: each caller sets what it needs */
-    sys->cpu.PC     = 0xDEAD0000u;
-    sys->cpu.SSR    = 0xFFFFFFFFu;
-    sys->cpu.SF     = 0xDEAD0001u;
-    sys->cpu.IT     = 0xDEAD0002u;
-    sys->cpu.IC     = 0xDEAD0003u;
-    sys->cpu.CTB    = 0xDEAD0004u;
-    sys->cpu.XNB    = 0xDEAD0005u;
-    sys->cpu.B      = 0xDEAD0006u;
-    sys->cpu.DR     = 0xDEAD0007u;
-    sys->cpu.DR_HI  = 0xDEAD0008u;
-    sys->cpu.ACC_HI = 0xDEAD0009u;
-    sys->cpu.ACC    = 0xDEAD000Au;
+    sys->cpu->LNB    = operand;      /* `.L 0` names the item at LNB+0 */
+    sys->cpu->PSR    = 0;            /* no PRIV: each caller sets what it needs */
+    sys->cpu->PC     = 0xDEAD0000u;
+    sys->cpu->SSR    = 0xFFFFFFFFu;
+    sys->cpu->SF     = 0xDEAD0001u;
+    sys->cpu->IT     = 0xDEAD0002u;
+    sys->cpu->IC     = 0xDEAD0003u;
+    sys->cpu->CTB    = 0xDEAD0004u;
+    sys->cpu->XNB    = 0xDEAD0005u;
+    sys->cpu->B      = 0xDEAD0006u;
+    sys->cpu->DR     = 0xDEAD0007u;
+    sys->cpu->DR_HI  = 0xDEAD0008u;
+    sys->cpu->ACC_HI = 0xDEAD0009u;
+    sys->cpu->ACC    = 0xDEAD000Au;
 }
 
 static void act_plant_operand(system_t *sys, uint32_t operand,
@@ -14174,30 +14174,30 @@ static void test_psd_92_activate(void)
         act_dump_state(sys, STATE_SSR);
         act_plant_operand(sys, OPERAND, LSTB0, LSTB1);
         act_scramble(sys, OPERAND);
-        sys->cpu.PSR = PSR_PRIV;                 /* 9.1: PRIV must be set */
-        sys->cpu.PC = CODE;
-        sys->cpu.trap_depth = 0;
+        sys->cpu->PSR = PSR_PRIV;                 /* 9.1: PRIV must be set */
+        sys->cpu->PC = CODE;
+        sys->cpu->trap_depth = 0;
         mem_write32_phys(sys, CODE, ACT_L0);
         cpu_step(sys);
 
-        check_eq(sys->cpu.trap_depth, 0u, "ACT .L 0 completes");
-        check_eq(sys->cpu.LNB, 0x00020000u,
+        check_eq(sys->cpu->trap_depth, 0u, "ACT .L 0 completes");
+        check_eq(sys->cpu->LNB, 0x00020000u,
                  "ACT unloads word 0 of segment (SSN+1) to LNB");
-        check_eq(sys->cpu.PSR, PSR_PRIV | (0x0Fu << PSR_PM_SHIFT),
+        check_eq(sys->cpu->PSR, PSR_PRIV | (0x0Fu << PSR_PM_SHIFT),
                  "...word 1 to PSR");
-        check_eq(sys->cpu.PC, 0x00000123u,
+        check_eq(sys->cpu->PC, 0x00000123u,
                  "...word 2 to PC -- and the retired PC is the state's, not PC+len");
-        check_eq(sys->cpu.SSR, STATE_SSR, "...word 3 to SSR");
-        check_eq(sys->cpu.SF, 0x00021000u, "...word 4 to SF");
-        check_eq(sys->cpu.IT, 0x000000FEu, "...word 5 to IT");
-        check_eq(sys->cpu.IC, 0x000000FDu, "...word 6 to IC");
-        check_eq(sys->cpu.CTB, 0x0000000Au, "...word 7 to CTB");
-        check_eq(sys->cpu.XNB, 0x0000000Bu, "...word 8 to XNB");
-        check_eq(sys->cpu.B, 0x11223344u, "...word 9 to B");
-        check_eq(sys->cpu.DR, 0x00000005u, "...word 10 to DR");
-        check_eq(sys->cpu.DR_HI, 0x00000600u, "...word 11 to DR's address half");
-        check_eq(sys->cpu.ACC_HI, 0x99AABBCCu, "...word 14 (A2) to ACC's high word");
-        check_eq(sys->cpu.ACC, 0xDDEEFF00u, "...word 15 (A3) to ACC's low word");
+        check_eq(sys->cpu->SSR, STATE_SSR, "...word 3 to SSR");
+        check_eq(sys->cpu->SF, 0x00021000u, "...word 4 to SF");
+        check_eq(sys->cpu->IT, 0x000000FEu, "...word 5 to IT");
+        check_eq(sys->cpu->IC, 0x000000FDu, "...word 6 to IC");
+        check_eq(sys->cpu->CTB, 0x0000000Au, "...word 7 to CTB");
+        check_eq(sys->cpu->XNB, 0x0000000Bu, "...word 8 to XNB");
+        check_eq(sys->cpu->B, 0x11223344u, "...word 9 to B");
+        check_eq(sys->cpu->DR, 0x00000005u, "...word 10 to DR");
+        check_eq(sys->cpu->DR_HI, 0x00000600u, "...word 11 to DR's address half");
+        check_eq(sys->cpu->ACC_HI, 0x99AABBCCu, "...word 14 (A2) to ACC's high word");
+        check_eq(sys->cpu->ACC, 0xDDEEFF00u, "...word 15 (A3) to ACC's low word");
 
         /* "The first two words of the operand are loaded to LSTB." */
         const vm_control_block_t *vm = &sys->vm_table[sys->current_vm_index];
@@ -14219,17 +14219,17 @@ static void test_psd_92_activate(void)
         act_dump_state(sys, STATE_SSR);
         act_plant_operand(sys, OPERAND, LSTB0, LSTB1);
         act_scramble(sys, OPERAND);              /* PSR = 0, so PRIV = 0 */
-        sys->cpu.PC = CODE;
-        sys->cpu.trap_depth = 0;
+        sys->cpu->PC = CODE;
+        sys->cpu->trap_depth = 0;
         mem_write32_phys(sys, CODE, ACT_L0);
         cpu_step(sys);
-        check(sys->cpu.trap_depth > 0,
+        check(sys->cpu->trap_depth > 0,
               "ACT without PRIV takes the 7.4.2.9.6 privilege program error");
         /* The trap frame push moves LNB itself (LNB = SF), so the witness that
          * the state was NOT unloaded is a register the push leaves alone. */
-        check_eq(sys->cpu.B, 0xDEAD0006u,
+        check_eq(sys->cpu->B, 0xDEAD0006u,
                  "and none of the state is unloaded on the way");
-        check(sys->cpu.PC != 0x00000123u,
+        check(sys->cpu->PC != 0x00000123u,
               "nor is PC taken from the state");
         free_system(sys);
     }
@@ -14243,15 +14243,15 @@ static void test_psd_92_activate(void)
         act_plant_operand(sys, OPERAND, LSTB0, LSTB1);
         mem_write32_phys(sys, OPERAND, (LSTB0 | 0x1u));  /* PSD bit 31 (the least significant) = EP */
         act_scramble(sys, OPERAND);
-        sys->cpu.PSR = PSR_PRIV;
-        sys->cpu.PC = CODE;
-        sys->cpu.trap_depth = 0;
-        sys->cpu.pending_interrupts = 0;
+        sys->cpu->PSR = PSR_PRIV;
+        sys->cpu->PC = CODE;
+        sys->cpu->trap_depth = 0;
+        sys->cpu->pending_interrupts = 0;
         mem_write32_phys(sys, CODE, ACT_L0);
         cpu_step(sys);
-        check((sys->cpu.pending_interrupts & (1u << INT_PRIO_EVENT)) != 0u,
+        check((sys->cpu->pending_interrupts & (1u << INT_PRIO_EVENT)) != 0u,
               "ACT's EP request raises the Event Pending interrupt");
-        check_eq(sys->cpu.trap_depth, 0u, "and it is pending, not taken here");
+        check_eq(sys->cpu->trap_depth, 0u, "and it is pending, not taken here");
         free_system(sys);
     }
     {
@@ -14260,13 +14260,13 @@ static void test_psd_92_activate(void)
         act_plant_operand(sys, OPERAND, LSTB0, LSTB1);
         mem_write32_phys(sys, OPERAND, (LSTB0 | 0x1u));
         act_scramble(sys, OPERAND);
-        sys->cpu.PSR = PSR_PRIV;
-        sys->cpu.PC = CODE;
-        sys->cpu.trap_depth = 0;
-        sys->cpu.pending_interrupts = 0;
+        sys->cpu->PSR = PSR_PRIV;
+        sys->cpu->PC = CODE;
+        sys->cpu->trap_depth = 0;
+        sys->cpu->pending_interrupts = 0;
         mem_write32_phys(sys, CODE, ACT_L0);
         cpu_step(sys);
-        check_eq(sys->cpu.pending_interrupts & (1u << INT_PRIO_EVENT), 0u,
+        check_eq(sys->cpu->pending_interrupts & (1u << INT_PRIO_EVENT), 0u,
                  "an EP mask set in the new SSR suppresses it");
         free_system(sys);
     }
@@ -14313,14 +14313,14 @@ static void test_jlk_push_fault_keeps_handler_pc(void)
                     PC_NEW, 0u, NEW_SF, 0x11u, 0x22u, 0x33u);
     mem_write32_phys(sys, mmu_translate(sys, 0),
                      (((uint32_t)(OP_JLK >> 1)) << 25) | (3u << 23) | 0x351u);
-    sys->cpu.SSN = 4u;
-    sys->cpu.SF = 0xFFFFFF00u;            /* segment 0x3FFF: no descriptor */
+    sys->cpu->SSN = 4u;
+    sys->cpu->SF = 0xFFFFFF00u;            /* segment 0x3FFF: no descriptor */
     cpu_set_pc(sys, 0);
-    sys->cpu.trap_depth = 0;
+    sys->cpu->trap_depth = 0;
     cpu_step(sys);
-    check(sys->cpu.trap_depth > 0, "the unmapped link push trapped");
-    check_eq(sys->cpu.PC, PC_NEW, "PC is the handler's entry, not entry + JLK displacement");
-    check_eq(sys->cpu.SF, NEW_SF - 8u, "SF is the handler's, after its two stacked words");
+    check(sys->cpu->trap_depth > 0, "the unmapped link push trapped");
+    check_eq(sys->cpu->PC, PC_NEW, "PC is the handler's entry, not entry + JLK displacement");
+    check_eq(sys->cpu->SF, NEW_SF - 8u, "SF is the handler's, after its two stacked words");
     free_system(sys);
 }
 
@@ -14333,14 +14333,14 @@ static void test_esex_read_fault_keeps_handler_pc(void)
                     PC_NEW, 0u, 0x00002040u, 0x11u, 0x22u, 0x33u);
     mem_write32_phys(sys, mmu_translate(sys, 0),
                      (((uint32_t)(OP_ESEX >> 1)) << 25) | (3u << 23));
-    sys->cpu.SSN = 4u;
-    sys->cpu.SF = 0xFFFFFF04u;            /* top item in segment 0x3FFF: no descriptor */
+    sys->cpu->SSN = 4u;
+    sys->cpu->SF = 0xFFFFFF04u;            /* top item in segment 0x3FFF: no descriptor */
     cpu_set_pc(sys, 0);
-    sys->cpu.trap_depth = 0;
+    sys->cpu->trap_depth = 0;
     cpu_step(sys);
-    check(sys->cpu.trap_depth > 0, "the unmapped ESEX link trapped");
-    check_eq(sys->cpu.PC, PC_NEW, "ESEX leaves the handler's entry point alone");
-    check_eq(sys->cpu.PSR & PSR_D, 0u, "and does not arm the escape-exit flag");
+    check(sys->cpu->trap_depth > 0, "the unmapped ESEX link trapped");
+    check_eq(sys->cpu->PC, PC_NEW, "ESEX leaves the handler's entry point alone");
+    check_eq(sys->cpu->PSR & PSR_D, 0u, "and does not arm the escape-exit flag");
     free_system(sys);
 }
 
@@ -14370,13 +14370,13 @@ static void test_psd_53_interrupt_steering(void)
         system_t *sys = make_system();
         ist_plant_class(sys, INT_CLASS_VIRTUAL_STORE, NEW_SSN, NEW_LNB, PSR_NEW,
                         PC_NEW, SSR_NEW, NEW_SF, 0x11u, 0x22u, 0x33u);
-        sys->cpu.SSN = OLD_SSN; sys->cpu.LNB = OLD_LNB; sys->cpu.SF = OLD_SF;
-        sys->cpu.PSR = OLD_PSR; sys->cpu.PC = 0x00000100u; sys->cpu.SSR = OLD_SSR;
-        sys->cpu.IT = 0x000000FEu; sys->cpu.IC = 0x000000FDu;
-        sys->cpu.CTB = 0x0000000Au; sys->cpu.XNB = 0x0000000Bu;
-        sys->cpu.B = 0x11223344u; sys->cpu.DR = 5u; sys->cpu.DR_HI = 0x600u;
-        sys->cpu.ACC = 0x99AABBCCu; sys->cpu.ACC_HI = 0xDDEEFF00u;  /* ACC is the HIGH (A2) word */
-        sys->cpu.trap_depth = 0;
+        sys->cpu->SSN = OLD_SSN; sys->cpu->LNB = OLD_LNB; sys->cpu->SF = OLD_SF;
+        sys->cpu->PSR = OLD_PSR; sys->cpu->PC = 0x00000100u; sys->cpu->SSR = OLD_SSR;
+        sys->cpu->IT = 0x000000FEu; sys->cpu->IC = 0x000000FDu;
+        sys->cpu->CTB = 0x0000000Au; sys->cpu->XNB = 0x0000000Bu;
+        sys->cpu->B = 0x11223344u; sys->cpu->DR = 5u; sys->cpu->DR_HI = 0x600u;
+        sys->cpu->ACC = 0x99AABBCCu; sys->cpu->ACC_HI = 0xDDEEFF00u;  /* ACC is the HIGH (A2) word */
+        sys->cpu->trap_depth = 0;
         /* Word 16 is only defined for a program error, so seed it and require
          * class 5 to leave it alone. */
         const uint32_t dump = (OLD_SSN + 1u) << 18;
@@ -14405,20 +14405,20 @@ static void test_psd_53_interrupt_steering(void)
                  "class 5 does not write word 16 -- that is a program-error field");
 
         /* Every register Figure 3 loads, from the word it names. */
-        check_eq(sys->cpu.SSN, NEW_SSN, "entry word 0 gives the new SSN");
-        check_eq(sys->cpu.LNB, NEW_LNB, "...and the new LNB");
-        check_eq(sys->cpu.PSR & ~PSR_PLI, PSR_NEW,
+        check_eq(sys->cpu->SSN, NEW_SSN, "entry word 0 gives the new SSN");
+        check_eq(sys->cpu->LNB, NEW_LNB, "...and the new LNB");
+        check_eq(sys->cpu->PSR & ~PSR_PLI, PSR_NEW,
                  "entry word 1 gives the whole new PSR");
-        check_eq(sys->cpu.PSR & PSR_PLI, PSR_PLI,
+        check_eq(sys->cpu->PSR & PSR_PLI, PSR_PLI,
                  "with the emulator's PLI latch set on top (it is not a PSD field)");
-        check_eq(sys->cpu.PC, PC_NEW, "entry word 2 gives the new PC");
-        check_eq(sys->cpu.SSR, SSR_NEW, "entry word 3 gives the new SSR");
-        check_eq(sys->cpu.IT, 0x11u, "entry word 5 gives IT");
-        check_eq(sys->cpu.IC, 0x22u, "entry word 6 gives IC");
-        check_eq(sys->cpu.CTB, 0x33u, "entry word 7 gives CTB");
+        check_eq(sys->cpu->PC, PC_NEW, "entry word 2 gives the new PC");
+        check_eq(sys->cpu->SSR, SSR_NEW, "entry word 3 gives the new SSR");
+        check_eq(sys->cpu->IT, 0x11u, "entry word 5 gives IT");
+        check_eq(sys->cpu->IC, 0x22u, "entry word 6 gives IC");
+        check_eq(sys->cpu->CTB, 0x33u, "entry word 7 gives CTB");
 
         /* ...and the two words stacked on the new stack (5.3.4 steps 19/21). */
-        check_eq(sys->cpu.SF, NEW_SF - 8u, "entry word 4 gives SF, then two words stack");
+        check_eq(sys->cpu->SF, NEW_SF - 8u, "entry word 4 gives SF, then two words stack");
         check_eq(mem_read32_phys(sys, NEW_SF - 4u), 0x00000234u,
                  "the interrupt parameter -- here the faulting address -- is stacked first");
         check_eq(mem_read32_phys(sys, NEW_SF - 8u), OLD_SSN,
@@ -14431,12 +14431,12 @@ static void test_psd_53_interrupt_steering(void)
         system_t *sys = make_system();
         ist_plant_class(sys, INT_CLASS_PROGRAM_ERROR, NEW_SSN, NEW_LNB, PSR_NEW,
                         PC_NEW, SSR_NEW, NEW_SF, 0u, 0u, 0u);
-        sys->cpu.SSN = OLD_SSN; sys->cpu.LNB = OLD_LNB; sys->cpu.SF = OLD_SF;
-        sys->cpu.PC = 0x00000100u; sys->cpu.trap_depth = 0;
+        sys->cpu->SSN = OLD_SSN; sys->cpu->LNB = OLD_LNB; sys->cpu->SF = OLD_SF;
+        sys->cpu->PC = 0x00000100u; sys->cpu->trap_depth = 0;
         cpu_raise_trap(sys, VECT_PROGRAM_TRAP, ERRING);
         check_eq(mem_read32_phys(sys, ((OLD_SSN + 1u) << 18) + 64u), ERRING,
                  "a program-error steering stores the erring instruction in word 16");
-        check_eq(sys->cpu.PC, PC_NEW, "and still loads PC from the entry");
+        check_eq(sys->cpu->PC, PC_NEW, "and still loads PC from the entry");
         free_system(sys);
     }
 
@@ -14452,19 +14452,19 @@ static void test_psd_53_interrupt_steering(void)
                         0u /* PC word zero: no entry */, SSR_NEW, NEW_SF, 0u, 0u, 0u);
         check(!cpu_ist_entry_present(sys, INT_CLASS_PROGRAM_ERROR),
               "an entry whose PC word is zero is absent even with the rest written");
-        sys->cpu.SSN = OLD_SSN;
-        sys->cpu.PC = 0x00000100u;
-        sys->cpu.trap_depth = 0;
+        sys->cpu->SSN = OLD_SSN;
+        sys->cpu->PC = 0x00000100u;
+        sys->cpu->trap_depth = 0;
         const uint32_t b_before = 0xDEAD0006u;
-        sys->cpu.B = b_before;
+        sys->cpu->B = b_before;
         cpu_raise_trap(sys, VECT_PROGRAM_TRAP, ERRING);
-        check(sys->cpu.trap_depth > 0,
+        check(sys->cpu->trap_depth > 0,
               "without a usable IST entry the trap-frame path still delivers the interrupt");
-        check_eq(sys->cpu.B, b_before,
+        check_eq(sys->cpu->B, b_before,
                  "and no IST register is loaded -- B is untouched");
-        check_eq(sys->cpu.SSN, OLD_SSN,
+        check_eq(sys->cpu->SSN, OLD_SSN,
                  "nor is the stack switched by an entry with no PC");
-        check(sys->cpu.PC != PC_NEW,
+        check(sys->cpu->PC != PC_NEW,
               "nor is PC taken from an entry that does not exist");
         free_system(sys);
     }
@@ -14477,19 +14477,19 @@ static void test_psd_53_interrupt_steering(void)
         ist_plant_class(sys, INT_CLASS_SYSTEM_CALL, 0u, 0u, their_psr,
                         0x00009000u, 0u, 0u, 0u, 0u, 0u);
         cpu_set_acs(sys, 1);
-        sys->cpu.PSR = (1u << PSR_ACS_SHIFT) | PSR_OV | PSR_PRIV;
-        sys->cpu.PC = 0x00000100u;
-        sys->cpu.trap_depth = 0;
+        sys->cpu->PSR = (1u << PSR_ACS_SHIFT) | PSR_OV | PSR_PRIV;
+        sys->cpu->PC = 0x00000100u;
+        sys->cpu->trap_depth = 0;
         check(cpu_take_interrupt_psd_53(sys, INT_CLASS_SYSTEM_CALL, 0u, 0u),
               "the system-call class is delivered through its IST entry");
-        check_eq(sys->cpu.PC, 0x00009000u, "5.3.5 loads PC from entry word +2");
-        check_eq(sys->cpu.PSR & PSR_ACS_MASK, 1u,
+        check_eq(sys->cpu->PC, 0x00009000u, "5.3.5 loads PC from entry word +2");
+        check_eq(sys->cpu->PSR & PSR_ACS_MASK, 1u,
                  "the non-switched form preserves ACS (the entry leaves it 0)");
-        check_eq((sys->cpu.PSR >> PSR_PM_SHIFT) & 0xFFu, 7u,
+        check_eq((sys->cpu->PSR >> PSR_PM_SHIFT) & 0xFFu, 7u,
                  "but loads PM from entry word +1");
-        check_eq(sys->cpu.PSR & PSR_OV, 0u,
+        check_eq(sys->cpu->PSR & PSR_OV, 0u,
                  "and overwrites the rest of bits 0-29, so OV is cleared");
-        check_eq(sys->cpu.SSN, OLD_SSN,
+        check_eq(sys->cpu->SSN, OLD_SSN,
                  "a non-switching interrupt does not move the stack segment");
         free_system(sys);
     }
@@ -14503,12 +14503,12 @@ static void test_psd_53_interrupt_steering(void)
         /* ...and a usable System error entry to be diverted to. */
         ist_plant_class(sys, INT_CLASS_SYSTEM_ERROR, 7u, 0x00003000u,
                         PSR_NEW, 0x00002222u, SSR_NEW, 0x00004000u, 0u, 0u, 0u);
-        sys->cpu.SSN = OLD_SSN; sys->cpu.trap_depth = 0;
+        sys->cpu->SSN = OLD_SSN; sys->cpu->trap_depth = 0;
         check(cpu_take_interrupt_psd_53(sys, INT_CLASS_VIRTUAL_STORE, PARAM, 0u),
               "the class-5 steering succeeds by diverting");
-        check_eq(sys->cpu.SSN, 7u,
+        check_eq(sys->cpu->SSN, 7u,
                  "the new stack is the System error entry's, not the too-small one");
-        check_eq(sys->cpu.PC, 0x00002222u, "and its PC is the one obeyed");
+        check_eq(sys->cpu->PC, 0x00002222u, "and its PC is the one obeyed");
         check_eq(mem_read32_phys(sys, 0x00004000u - 4u), PARAM,
                  "with the caller's interrupt parameter carried over to it");
         free_system(sys);
@@ -14519,19 +14519,19 @@ static void test_psd_53_interrupt_steering(void)
         system_t *sys = make_system();
         ist_plant_class(sys, INT_CLASS_INTERVAL_TIMER, NEW_SSN, NEW_LNB, PSR_NEW,
                         0x00007000u, 0u, NEW_SF, 0u, 0u, 0u);
-        sys->cpu.pending_interrupts = 1u << INT_PRIO_TIMER;
-        sys->cpu.PSR = 0;        /* no PLI: interrupts are enabled */
-        sys->cpu.SSR = SSR_IM_FOR_CLASS(INT_CLASS_INTERVAL_TIMER);   /* masked */
+        sys->cpu->pending_interrupts = 1u << INT_PRIO_TIMER;
+        sys->cpu->PSR = 0;        /* no PLI: interrupts are enabled */
+        sys->cpu->SSR = SSR_IM_FOR_CLASS(INT_CLASS_INTERVAL_TIMER);   /* masked */
         cpu_arbitrate_interrupts(sys);
-        check(sys->cpu.pending_interrupts & (1u << INT_PRIO_TIMER),
+        check(sys->cpu->pending_interrupts & (1u << INT_PRIO_TIMER),
               "an interrupt class masked in SSR stays pending");
-        check_eq(sys->cpu.PC, 0u, "and is not delivered");
-        sys->cpu.SSR = 0;        /* unmask */
+        check_eq(sys->cpu->PC, 0u, "and is not delivered");
+        sys->cpu->SSR = 0;        /* unmask */
         cpu_arbitrate_interrupts(sys);
-        check_eq(sys->cpu.pending_interrupts & (1u << INT_PRIO_TIMER), 0u,
+        check_eq(sys->cpu->pending_interrupts & (1u << INT_PRIO_TIMER), 0u,
                  "removing the mask bit delivers it");
-        check_eq(sys->cpu.PC, 0x00007000u, "through the IST entry's PC");
-        check_eq(sys->cpu.SSN, NEW_SSN, "and it switched the stack");
+        check_eq(sys->cpu->PC, 0x00007000u, "through the IST entry's PC");
+        check_eq(sys->cpu->SSN, NEW_SSN, "and it switched the stack");
         free_system(sys);
     }
 }
@@ -14577,14 +14577,14 @@ static void test_ist_entry_index_is_one_based(void)
         system_t *sys = make_system();
         ist_plant_program_entry(sys, ENTRY5, 0x0000A005u);
         ist_plant_program_entry(sys, ENTRY6, 0x0000B006u);
-        sys->cpu.PC = 0x00000100u;
-        sys->cpu.trap_depth = 0;
+        sys->cpu->PC = 0x00000100u;
+        sys->cpu->trap_depth = 0;
 
         check(cpu_ist_entry_present(sys, INT_CLASS_VIRTUAL_STORE),
               "the program-built table is found through the public segment alias");
         check(cpu_take_interrupt_psd_53(sys, INT_CLASS_VIRTUAL_STORE, 0u, 0u),
               "class 5 is delivered through its own entry");
-        check_eq(sys->cpu.PC, 0x0000A005u,
+        check_eq(sys->cpu->PC, 0x0000A005u,
                  "class 5 reads entry 5 at base + 4*32, not entry 6 at base + 5*32");
         free_system(sys);
     }
@@ -14592,12 +14592,12 @@ static void test_ist_entry_index_is_one_based(void)
         system_t *sys = make_system();
         ist_plant_program_entry(sys, ENTRY5, 0x0000A005u);
         ist_plant_program_entry(sys, ENTRY6, 0x0000B006u);
-        sys->cpu.PC = 0x00000100u;
-        sys->cpu.trap_depth = 0;
+        sys->cpu->PC = 0x00000100u;
+        sys->cpu->trap_depth = 0;
 
         check(cpu_take_interrupt_psd_53(sys, INT_CLASS_INTERVAL_TIMER, 0u, 0u),
               "class 6 is delivered through its own entry");
-        check_eq(sys->cpu.PC, 0x0000B006u,
+        check_eq(sys->cpu->PC, 0x0000B006u,
                  "class 6 reads entry 6 at base + 5*32 -- the slot an n*32 version leaves empty");
         free_system(sys);
     }

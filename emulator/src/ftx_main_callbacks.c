@@ -64,19 +64,19 @@ void ftx_reset(void *user) {
     tools_init(sys);
     mem_reinit(sys);
 
-    sys->cpu.halted = false;
-    sys->cpu.PC = 0;
-    sys->cpu.ACC = 0;
-    sys->cpu.B = 0;
-    sys->cpu.DR = 0;
-    sys->cpu.SP = 0;
-    sys->cpu.SF = 0;
-    sys->cpu.LNB = 0;
-    sys->cpu.TOS = 0;
-    sys->cpu.PSR = 0;
-    sys->cpu.cc = 0;
-    sys->cpu.acr_fault_kind = ACR_FAULT_NONE;
-    sys->cpu.pending_interrupts = 0;
+    sys->cpu->halted = false;
+    sys->cpu->PC = 0;
+    sys->cpu->ACC = 0;
+    sys->cpu->B = 0;
+    sys->cpu->DR = 0;
+    sys->cpu->SP = 0;
+    sys->cpu->SF = 0;
+    sys->cpu->LNB = 0;
+    sys->cpu->TOS = 0;
+    sys->cpu->PSR = 0;
+    sys->cpu->cc = 0;
+    sys->cpu->acr_fault_kind = ACR_FAULT_NONE;
+    sys->cpu->pending_interrupts = 0;
     memset(&sys->bus, 0, sizeof(sys->bus));
 
     ftx_push(g_ftx, "[ftx] machine reset (caller clears capture)");
@@ -87,17 +87,17 @@ void ftx_reset(void *user) {
 void ftx_continue(void *user, uint32_t step_budget) {
     system_t *sys = (system_t *)user;
     if (!sys) return;
-    if (sys->cpu.halted) return;
+    if (sys->cpu->halted) return;
 
     cpu_set_acr(sys, g_ftx_ring);
 
     uint32_t steps = 0;
-    while (!sys->cpu.halted) {
+    while (!sys->cpu->halted) {
         if (step_budget != 0 && ++steps > step_budget) break;
         cpu_step(sys);
     }
 
-    if (sys->cpu.halted) {
+    if (sys->cpu->halted) {
         ftx_push(g_ftx, "[CPU] processor halted");
     }
 }
@@ -142,7 +142,7 @@ bool ftx_load_hex(void *user, const char *path, uint32_t load_addr) {
     }
 
     cpu_set_pc(sys, load_addr);
-    sys->cpu.halted = false;
+    sys->cpu->halted = false;
 
     char buf[128];
     snprintf(buf, sizeof buf, "[ftx] loaded %u words at 0x%08X", n, load_addr);
@@ -176,7 +176,7 @@ bool ftx_init_device(void *user) {
     char buf[160];
     snprintf(buf, sizeof buf,
              "[ftx] initial load from device %u,%u,%u completed; PC=0x%08X",
-             g_init_port, g_init_trunk, g_init_stream, sys->cpu.PC);
+             g_init_port, g_init_trunk, g_init_stream, sys->cpu->PC);
     ftx_push(g_ftx, buf);
     return true;
 }

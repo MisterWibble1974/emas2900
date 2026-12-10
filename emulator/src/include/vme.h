@@ -229,7 +229,7 @@
  * The rule now uniform across every site:
  *
  *   - a PROGRAM ERROR (operand addressing, wrong privilege, illegal operand form,
- *     store to a literal) faults on the INSTRUCTION, so the address is `sys->cpu.PC` --
+ *     store to a literal) faults on the INSTRUCTION, so the address is `sys->cpu->PC` --
  *     the same value `TRAP_OFFSET_SAVED_PC` holds, so the two agree.
  *   - an MMU fault passes the virtual address it could not translate.
  *   - `VECT_ACR_VIOLATION` passes the PC too.
@@ -1919,8 +1919,16 @@ typedef struct {
     uint32_t status;       /* 44PX04XX */
 } img_b2_sac_t;
 
+#define MAX_OCPS 2
 struct system_s {
-    cpu_state_t cpu;
+    /* One cpu_state_t per OCP.  `cpu` is the OCP now executing (cpus[cur_ocp]); every instruction handler reads and
+     * writes through it, so switching OCP is one pointer assignment (system_select_ocp).  Only OCP 0 exists today. */
+    cpu_state_t cpus[MAX_OCPS];
+    cpu_state_t *cpu;
+    unsigned    cur_ocp;
+    unsigned    num_ocps;
+    unsigned    ocps_configured;      /* [machine] ocps = n (default 1): OCPs the SMAC config register reports and remote IPL can start */
+    unsigned    ocps_running;         /* OCPs started so far (OCP 0 from power-on, OCP 1 by remote IPL) */
     /* Image store block 0 line 16, block 0 sub-block 0x60, sub-block 0x63, and
      * block 2.  See ocp_block_t, img_sub63_t, img_b2_trunk_t, img_b2_sac_t. */
     uint32_t    ocp_characteristics;
@@ -1978,12 +1986,17 @@ extern system_t *g_system;
 
 /* CPU/OCP */
 void cpu_init(system_t *sys);
+void system_select_ocp(system_t *sys, unsigned n);
+void system_step(system_t *sys);              /* one instruction on the OCP whose slice it is */
+void mem_select_ocp(unsigned n);              /* per-OCP slave descriptor cache */
 void cpu_step(system_t *sys);
 void cpu_build_opcode_matrix(system_t *sys);
 void cpu_raise_interrupt(system_t *sys, uint8_t priority);
 /* A class-4 peripheral interrupt naming one SAC trunk (parameter = port<<20,
  * flag = 0x80000000>>trunk).  See the definition in cpu.c. */
 void cpu_raise_peripheral_irq(system_t *sys, uint32_t port, uint32_t trunk);
+/* The device configured on a stream, as its eight property bytes (two words); false if none. */
+bool cpu_stream_properties(const system_t *sys, uint32_t port, uint32_t trunk, uint32_t strm, uint32_t *p0, uint32_t *p1);
 void cpu_arbitrate_interrupts(system_t *sys);
 void cpu_raise_trap(system_t *sys, uint8_t vector_offset, uint32_t fault_addr);
 void cpu_push_trap_frame(system_t *sys, uint8_t vector_offset, uint32_t fault_addr);

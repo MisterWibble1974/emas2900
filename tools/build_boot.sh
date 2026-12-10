@@ -16,7 +16,7 @@ set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 VME="$ROOT/emulator"
-SRC="$ROOT/emas2/emas2/chopsupe"
+SRC="$("$ROOT/tools/srcpatch.sh" emas2/emas2/chopsupe chopsupe)"
 BUILD="$ROOT/build/work/chopsupe"
 IMG="$ROOT/build/work/emas.img"
 OBJS="$BUILD/objs"

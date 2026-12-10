@@ -7,7 +7,7 @@ The programs share one session, with a new one after a failure.
 
 Each NAME.imp is typed into EDIT, compiled with IMP80 and run; NAME.in is typed when the program asks; every line of
 NAME.out must appear, in order, in what the run prints, and no line of NAME.not may appear.  NAME.user names the user to
-run it as (default TESTUS; JOBR.. users may use tapes).  NAME.pre holds commands
+run it as (default TESTUS; JOBR.. users may use tapes).  An empty NAME.last makes the test run after the others (it leaves the tape written).  NAME.pre holds commands
 typed between compiling and running; there `@X` types X.src into a file X.  Transcript: build/work/imptest/transcript.txt."""
 import os
 import signal
@@ -143,6 +143,8 @@ def run_test(t, name):
 def main():
     port = front_end_port()
     names = sys.argv[1:] or sorted(f[:-4] for f in os.listdir(TESTS) if f.endswith('.imp'))
+    # NAME.last: the test leaves the tape (or other shared state) changed, so it runs after the others
+    names.sort(key=lambda n: os.path.exists(os.path.join(TESTS, n + '.last')))
     os.makedirs(WORK, exist_ok=True)
     ops = os.path.join(WORK, 'ops.txt')
     open(ops, 'w').write('D/NEW USER TESTUS 1 16\nD/NEW USER JOBRTS 1 16\nD/OPEN USERS\nD/DAY\n')
@@ -153,7 +155,10 @@ def main():
     probe.close()
     # `timeout` and kill send SIGTERM: leave through the finally, so that the machine does not outlive us
     signal.signal(signal.SIGTERM, lambda *_: sys.exit(1))
-    machine = subprocess.Popen([os.path.join(ROOT, 'tools', 'run_system.sh'), '-s', '100000000000', ops],
+    # IMPTEST_S=1: the S series machine (tools/run_s.sh; make s-series first) instead of the P series
+    cmd = ([os.path.join(ROOT, 'tools', 'run_s.sh'), '100000000000', ops] if os.environ.get('IMPTEST_S')
+           else [os.path.join(ROOT, 'tools', 'run_system.sh'), '-s', '100000000000', ops])
+    machine = subprocess.Popen(cmd,
                                stdout=console, stderr=console,                                start_new_session=True)
     failed = 0
     try:
@@ -189,7 +194,8 @@ def main():
                 print('%-8s %s' % (name, 'ok' if why is None else 'FAIL: ' + why), flush=True)
                 failed += why is not None
     finally:
-        os.killpg(machine.pid, signal.SIGKILL)
+        if not os.environ.get('IMPTEST_KEEP'):      # IMPTEST_KEEP=1: leave the machine running to look at its files
+            os.killpg(machine.pid, signal.SIGKILL)
     sys.exit(1 if failed else 0)
 
 

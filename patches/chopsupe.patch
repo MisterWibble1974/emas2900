@@ -1,0 +1,38 @@
+--- a/chop22bs.imp
++++ b/chop22bs.imp
+@@ -986,7 +986,23 @@
+          (SFC TAB SIZE+31)&(-32)+  %C
+          CONF LENGTH+CONTYPEL
+       %FINISH
+-      COM SEG SIZE=J
++      !     Size of the communications segment, measured from its base, in the same steps the fill
++      !     below takes (header, property table, DDT, DIT, GPC table, SFC, configuration tables,
++      !     block addresses, translate tables, category table, DLVN table).  LENGTHENI keeps the
++      !     length in 128-byte units, so the total is rounded up to that.
++      COM SEG SIZE=ADDR(COM_END)-ADDR(COM)+PROP LENGTH
++      %IF SSERIES=NO %THEN COM SEG SIZE=COM SEG SIZE+NDISCS*DDTSIZE
++      COM SEG SIZE=(COM SEG SIZE+NDISCS*4+31)&(-32)
++      COM SEG SIZE=COM SEG SIZE+(GROPE SPACE(0)+1)*4
++      COM SEG SIZE=(COM SEG SIZE+31)&(-32)
++      %IF SFCK>0 %THEN %START
++      COM SEG SIZE=COM SEG SIZE+(INTEGER(SFCA)+1)*4
++      COM SEG SIZE=(COM SEG SIZE+31)&(-32)
++      %FINISH
++      %IF SSERIES=NO %THEN COM SEG SIZE=COM SEG SIZE+8*4*3+CONTYPEL
++      COM SEG SIZE=COM SEG SIZE+BA SIZE*4+3*TRTAB SIZE+4+12*(MAXCAT+1)+DLVN SIZE
++      COM SEG SIZE=(COM SEG SIZE+127)&(-128)
++      J=COM SEG SIZE
+       GET REAL CORE(J)
+       PST(48)=WDIRRALL!X'080000001'+LAST REAL BYTE+LENGTHENI(J)<<32
+       PST(48)=PST(48)!NONSLAVED %IF NOCPS>1
+--- a/dboot22s.asm
++++ b/dboot22s.asm
+@@ -387,7 +387,7 @@
+  AND X'FF'
+  OR.C &ADR+1
+  ST.G &OLAYS   * NEW DESCRIPTOR
+- LB &P2P3SMADDR 
++ LB.C &ASMADDR * B = ADDR OF SMAC CONFIG REGISTER (from the SMADDR word)
+  LSS.GB
+  AND.C &AOPMASK
+  JNZ MOVE * ->NOT DUAL

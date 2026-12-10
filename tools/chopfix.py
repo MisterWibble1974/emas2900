@@ -36,8 +36,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from omflink import Module, link
 
 # Module order and virtual regions from makepchop.txt / cfix7as.imp.
-ORDER = ['chop22bs', 'grope22s', 'disc23s', 'form17s',
-         'choper36s', 'mindiags', 'tape80s', 'gdc03s', 'gpc40s']
+ORDER = os.environ.get('CHOPFIX_ORDER', 'chop22bs grope22s disc23s form17s choper36s mindiags tape80s gdc03s gpc40s').split()
 
 CODE_VA = 0x80B00000       # CODESEG (PUBLIC0+44) << 18
 GLA_VA = 0x80B40000        # GLASEG (PUBLIC0+45) << 18

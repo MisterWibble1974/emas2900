@@ -188,7 +188,10 @@ bool grope_load_config(system_t *sys, const char *path) {
             /* The [machine] section sets image store block 0 line 16, which is the
              * MACHINE SELECTOR rather than a description.  Sheet 27's field names are
              * used rather than raw hex so the file reads the way the sheet does. */
-            if (strcmp(key, "processor_type") == 0) {
+            if (strcmp(key, "ocps") == 0) {
+                unsigned n = (unsigned)strtoul(val, NULL, 10);
+                sys->ocps_configured = (n >= 1u && n <= MAX_OCPS) ? n : 1u;
+            } else if (strcmp(key, "processor_type") == 0) {
                 unsigned t;
                 if (ocp_processor_type_code(val, &t))
                     sys->ocp_characteristics =

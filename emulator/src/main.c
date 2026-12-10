@@ -65,7 +65,7 @@ uint16_t g_init_stream = 0;
 uint32_t g_init_pc = 0;
 
 static void cpu_step_matrix(system_t *sys) {
-    cpu_step(sys);
+    system_step(sys);
 }
 
 static void parse_args(int argc, char **argv) {
@@ -198,8 +198,8 @@ static void parse_args(int argc, char **argv) {
 }
 
 static void set_ocp_port(system_t *sys, uint8_t port) {
-    sys->cpu.ocp_port = port;
-    sys->cpu.SSR = (sys->cpu.SSR & ~(0x3u << 26)) | ((uint32_t)port << 26);
+    sys->cpu->ocp_port = port;
+    sys->cpu->SSR = (sys->cpu->SSR & ~(0x3u << 26)) | ((uint32_t)port << 26);
 }
 
 static void load_system_config(system_t *sys) {
@@ -387,7 +387,7 @@ int boot_init_device(system_t *sys, int dev_idx) {
         mem_write32_phys(sys, 6u * 4u, 0u);
         ipl_set_device_word(sys);
         cpu_bootstrap_psd_93(sys);
-        sys->cpu.halted = false;
+        sys->cpu->halted = false;
         printf("[INIT] tape image transferred to real 0 (%u bytes); CRESP0=0, CRESP1=%08X\n",
                (unsigned)total, mem_read32_phys(sys, 7u * 4u));
         return 0;
@@ -418,7 +418,7 @@ int boot_init_device(system_t *sys, int dev_idx) {
     free(image);
     ipl_set_device_word(sys);
     cpu_bootstrap_psd_93(sys);
-    sys->cpu.halted = false;
+    sys->cpu->halted = false;
     printf("[INIT] disc image transferred to real 0 (%u bytes)\n", (unsigned)total);
     return 0;
 }
@@ -525,9 +525,9 @@ static int run_demonstrations(system_t *sys) {
 
     printf("--- Phase 9: Full 0x00-0xFF Opcode Matrix ---\n");
     cpu_build_opcode_matrix(sys);
-    memset(&sys->cpu, 0, sizeof(sys->cpu));
-    sys->cpu.SP = 0x00003000;
-    sys->cpu.PC = 0x00001000;
+    memset(sys->cpus, 0, sizeof sys->cpus); sys->cpu = &sys->cpus[0]; sys->cur_ocp = 0; sys->num_ocps = 1;
+    sys->cpu->SP = 0x00003000;
+    sys->cpu->PC = 0x00001000;
     mem_write8_acr(sys, 0x1000, 0x10, cpu_get_acr(sys)); mem_write8_acr(sys, 0x1001, 1, cpu_get_acr(sys)); mem_write8_acr(sys, 0x1002, 0x00, cpu_get_acr(sys)); mem_write8_acr(sys, 0x1003, 0x20, cpu_get_acr(sys));
     mem_write8_acr(sys, 0x1004, 0xE6, cpu_get_acr(sys)); mem_write8_acr(sys, 0x1005, 0, cpu_get_acr(sys)); mem_write8_acr(sys, 0x1006, 0x00, cpu_get_acr(sys)); mem_write8_acr(sys, 0x1007, 0x20, cpu_get_acr(sys));
     mem_write8_acr(sys, 0x1008, 0x72, cpu_get_acr(sys)); mem_write8_acr(sys, 0x1009, 2, cpu_get_acr(sys)); mem_write8_acr(sys, 0x100A, 0x00, cpu_get_acr(sys)); mem_write8_acr(sys, 0x100B, 0x10, cpu_get_acr(sys));
@@ -540,10 +540,10 @@ static int run_demonstrations(system_t *sys) {
      * indistinguishable from one that had, because every exit returned 0. */
     {
         uint32_t steps = 0;
-        while (!sys->cpu.halted) {
+        while (!sys->cpu->halted) {
             if (++steps > VME_STEP_LIMIT) {
                 printf("[EMULATOR] step limit reached in the demo at "
-                       "PC=0x%08X\n", sys->cpu.PC);
+                       "PC=0x%08X\n", sys->cpu->PC);
                 return 1;
             }
             cpu_step_matrix(sys);
@@ -551,9 +551,9 @@ static int run_demonstrations(system_t *sys) {
     }
     printf("Execution Successful.\n");
     printf("  Beats: %lu\n", sys->master_beats);
-    printf("  ACC:   %d\n", sys->cpu.ACC);
-    printf("  PSR:   0x%08X\n", sys->cpu.PSR);
-    printf("  B:     0x%08X\n", sys->cpu.B);
+    printf("  ACC:   %d\n", sys->cpu->ACC);
+    printf("  PSR:   0x%08X\n", sys->cpu->PSR);
+    printf("  B:     0x%08X\n", sys->cpu->B);
     printf("\n");
 
     perf_report(sys);
@@ -628,21 +628,106 @@ static void host_call(system_t *sys, const host_svc_t *h) {
 
 /* Run at most `limit` steps, or until the processor halts.  Returns 0 if it
  * halted and 1 if the budget ran out, so the two are distinguishable. */
+/* IPL file 2 injection (experiment): the real boot tape's second file is not
+ * read by the bootstrap; the bootstrap only moves part 1 and part 2 of the
+ * image.  If IPL_FILE2 names a file and IPL_FILE2_RA its real address, the
+ * file is written into real store the first time the CPU enters virtual
+ * addressing (PC >= 0x80000000), i.e. after the bootstrap's relocation. */
+static void ipl_inject_file2(system_t *sys) {
+    static int done = 0;
+    if (done) return;
+    const char *path = getenv("IPL_FILE2");
+    const char *ra = getenv("IPL_FILE2_RA");
+    if (!path || !ra) { done = 1; return; }
+    if (sys->cpu->PC < 0x80000000u) return;
+    done = 1;
+    FILE *f = fopen(path, "rb");
+    if (!f) { fprintf(stderr, "[IPL] cannot open %s\n", path); return; }
+    fseek(f, 0, SEEK_END); long n = ftell(f); fseek(f, 0, SEEK_SET);
+    unsigned char *buf = malloc((size_t)n);
+    if (!buf || fread(buf, 1, (size_t)n, f) != (size_t)n) { fclose(f); free(buf); return; }
+    fclose(f);
+    uint32_t base = (uint32_t)strtoul(ra, NULL, 0);
+    for (long i = 0; i < n; i++) mem_write8_phys(sys, base + (uint32_t)i, buf[i]);
+    fprintf(stderr, "[IPL] injected %ld bytes of file 2 at real 0x%08X (PC=0x%08X)\n",
+            n, base, sys->cpu->PC);
+    free(buf);
+}
+
 int run_steps(system_t *sys, uint64_t limit) {
     uint64_t steps = 0;
-    while (!sys->cpu.halted) {
+    while (!sys->cpu->halted) {
+        ipl_inject_file2(sys);
         if (++steps > limit) {
             printf("[EMULATOR] step limit of %llu reached at PC=0x%08X -- the "
-                   "program is not terminating\n", (unsigned long long)limit, sys->cpu.PC);
+                   "program is not terminating\n", (unsigned long long)limit, sys->cpu->PC);
             return 1;
         }
+        {   /* VME_PC_SAMPLE=n: the PC, and which stack it is on, every n steps (where is a stuck machine?) */
+            static unsigned long long every = 0u;
+            static bool known;
+            if (!known) { const char *e = getenv("VME_PC_SAMPLE"); every = e ? strtoull(e, NULL, 10) : 0u; known = true; }
+            if (every && steps % every == 0u)
+            {
+                fprintf(stderr, "[PC] %llu PC=%08X LNB=%08X SF=%08X PSR=%08X\n", (unsigned long long)steps, sys->cpu->PC, sys->cpu->LNB, sys->cpu->SF, sys->cpu->PSR);
+                if (getenv("VME_PC_BYTES")) {
+                    fprintf(stderr, "[PC]   code:");
+                    for (int k = -16; k < 16; k++) fprintf(stderr, " %02X", mem_read8_acr(sys, sys->cpu->PC + (uint32_t)k, 0u));
+                    fprintf(stderr, "\n");
+                }
+            }
+        }
         for (int i = 0; i < g_nhost; i++)
-            if (sys->cpu.PC == g_host[i].entry) host_call(sys, &g_host[i]);
+            if (sys->cpu->PC == g_host[i].entry) host_call(sys, &g_host[i]);
+        {   /* VME_RING_PC=addr: on the first arrival at addr, print the last 256 PCs (with ACC and B) that led there */
+            static uint32_t target; static bool known, done;
+            static struct { uint32_t pc, acc, b, lnb; } ring[256];
+            static unsigned rn; static unsigned ring_after;
+            if (!known) { const char *e = getenv("VME_RING_PC"); target = e ? (uint32_t)strtoul(e, NULL, 16) : 0u; known = true; }
+            if (ring_after) { ring_after--; fprintf(stderr, "[A] PC=%08X ACC=%08X B=%08X DR=%08X CC=%u\n", sys->cpu->PC, sys->cpu->ACC, sys->cpu->B, sys->cpu->DR, (unsigned)sys->cpu->cc); }
+            if (target && !done) {
+                ring[rn & 255u].pc = sys->cpu->PC; ring[rn & 255u].acc = sys->cpu->ACC; ring[rn & 255u].b = sys->cpu->B; ring[rn & 255u].lnb = sys->cpu->LNB; rn++;
+                if (sys->cpu->PC == target) {
+                    done = true; ring_after = 60;
+                    if (getenv("VME_RING_MEM")) {
+                        uint32_t base = (uint32_t)strtoul(getenv("VME_RING_MEM"), NULL, 16);
+                        for (unsigned k = 0; k < 16u; k++)
+                            fprintf(stderr, "[M] %08X: %08X\n", base + 4u * k, mem_read32_phys(sys, base + 4u * k));
+                    }
+                    for (unsigned k = rn > 256u ? rn - 256u : 0u; k < rn; k++)
+                        fprintf(stderr, "[R] PC=%08X ACC=%08X B=%08X LNB=%08X\n", ring[k & 255u].pc, ring[k & 255u].acc, ring[k & 255u].b, ring[k & 255u].lnb);
+                }
+            }
+        }
+        {   /* VME_RANGE_PC=lo,hi: the first 40 arrivals at a PC in [lo,hi] (hex) */
+            static uint32_t lo, hi; static bool known; static unsigned shown;
+            if (!known) { known = true; const char *e = getenv("VME_RANGE_PC"); if (e) { char *q; lo = (uint32_t)strtoul(e, &q, 16); hi = *q == ',' ? (uint32_t)strtoul(q + 1, NULL, 16) : 0u; } }
+            if (hi && shown < 40u && sys->cpu->PC >= lo && sys->cpu->PC <= hi) { shown++; fprintf(stderr, "[RG] %llu PC=%08X B=%08X ACC=%08X\n", (unsigned long long)steps, sys->cpu->PC, sys->cpu->B, sys->cpu->ACC); }
+        }
+        {   /* VME_COUNT_PC=addr[,addr]: print the step number of every arrival at each address (first 200) */
+            static uint32_t tg[4]; static unsigned ntg, shown; static bool known;
+            if (!known) {
+                known = true;
+                const char *e = getenv("VME_COUNT_PC");
+                while (e && *e && ntg < 4u) { tg[ntg++] = (uint32_t)strtoul(e, (char **)&e, 16); if (*e == ',') e++; else break; }
+            }
+            for (unsigned k = 0; k < ntg; k++)
+                if (((tg[k] > 0xFFFFFu) ? sys->cpu->PC == tg[k] : (tg[k] > 0xFFFFu) ? (sys->cpu->PC & 0xFFFFFu) == tg[k] : (sys->cpu->PC & 0xFFFFu) == tg[k]) && shown < 200u) { shown++; fprintf(stderr, "[C] %llu PC=%08X B=%08X ACC=%08X CTB=%08X XNB=%08X\n", (unsigned long long)steps, sys->cpu->PC, sys->cpu->B, sys->cpu->ACC, sys->cpu->CTB, sys->cpu->XNB); }
+        }
+        {   /* VME_TRACE_AT=n: a full trace of 40 steps from step n */
+            static unsigned long long at = ~0ull;
+            static bool known;
+            if (!known) { const char *e = getenv("VME_TRACE_AT"); if (e) at = strtoull(e, NULL, 10); known = true; }
+            if (steps >= at && steps < at + 40u)
+                fprintf(stderr, "[T] PC=%08X ACC=%08X B=%08X DR=%08X DRH=%08X XNB=%08X SF=%08X LNB=%08X CC=%u insn=%08X\n",
+                        sys->cpu->PC, sys->cpu->ACC, sys->cpu->B, sys->cpu->DR, sys->cpu->DR_HI, sys->cpu->XNB, sys->cpu->SF, sys->cpu->LNB,
+                        (unsigned)sys->cpu->cc, sys->cpu->insn);
+        }
         if (g_trace)
             fprintf(stderr, "[TRACE] %6llu PC=%08X ACC=%08X B=%08X DR=%08X SP=%08X LNB=%08X SF=%08X XNB=%08X DRH=%08X CC=%u\n",
-                    (unsigned long long)steps, sys->cpu.PC, sys->cpu.ACC, sys->cpu.B, sys->cpu.DR,
-                    sys->cpu.SP, sys->cpu.LNB, sys->cpu.SF, sys->cpu.XNB, sys->cpu.DR_HI, (unsigned)sys->cpu.cc);
-        cpu_step(sys);
+                    (unsigned long long)steps, sys->cpu->PC, sys->cpu->ACC, sys->cpu->B, sys->cpu->DR,
+                    sys->cpu->SP, sys->cpu->LNB, sys->cpu->SF, sys->cpu->XNB, sys->cpu->DR_HI, (unsigned)sys->cpu->cc);
+        system_step(sys);
     }
     return 0;
 }
@@ -717,19 +802,19 @@ static int run_program_file(system_t *sys, const char *path) {
          * starts privileged.  The ring, start address and LNB come from it. */
         ipl_set_device_word(sys);
         cpu_bootstrap_psd_93(sys);
-        sys->cpu.halted = false;
+        sys->cpu->halted = false;
     } else {
         cpu_set_pc(sys, load + g_run_start);
         /* --run is now an alternative to the IPL, not a step after it (see
          * main()), so the machine is still in its power-on state here.  Clear
          * `halted` anyway: a rejected command line, or a --demo path, must not
          * be able to leave it set for a program that has not started. */
-        sys->cpu.halted = false;
+        sys->cpu->halted = false;
         /* The compiled program addresses its labels LNB-relative, and its image
          * is loaded at 0, so with host services LNB must be 0 for the labels to
          * see the image (the argument cells and the string descriptors). */
-        if (g_run_lnb_set) sys->cpu.LNB = g_run_lnb;
-        else if (g_nhost > 0) sys->cpu.LNB = 0;
+        if (g_run_lnb_set) sys->cpu->LNB = g_run_lnb;
+        else if (g_nhost > 0) sys->cpu->LNB = 0;
     }
     /* The interval timer is armed from power-on, for every run. Its vector
      * (physical 0x80) is empty in a bare image, so each tick would trap again
@@ -747,7 +832,7 @@ static int run_program_file(system_t *sys, const char *path) {
     }
     if (!g_run_psd93) cpu_set_acr(sys, g_run_ring);
     printf("[MAIN] loaded %u bytes at 0x%08X, PC=0x%08X, ring %u%s\n",
-           off, load, sys->cpu.PC, g_run_psd93 ? (unsigned)cpu_get_acr(sys) : g_run_ring,
+           off, load, sys->cpu->PC, g_run_psd93 ? (unsigned)cpu_get_acr(sys) : g_run_ring,
            g_run_psd93 ? " (PSD 9.3 state)" : "");
 
     int status = g_run_steps ? run_steps(sys, g_run_steps) : main_loop(sys);
@@ -760,36 +845,41 @@ static int run_program_file(system_t *sys, const char *path) {
      * a test cannot assert "the program completed" for anything, which is the
      * whole reason the budget exists.
      */
-    int past_end = (sys->cpu.PC < load) || (sys->cpu.PC >= load + off);
+    int past_end = (sys->cpu->PC < load) || (sys->cpu->PC >= load + off);
     /* The state a test asserts on, in one greppable line each. */
-    printf("[RUN] halted   %d\n", sys->cpu.halted ? 1 : 0);
+    printf("[RUN] halted   %d\n", sys->cpu->halted ? 1 : 0);
     printf("[RUN] budget   %llu\n", (unsigned long long)g_run_steps);
     printf("[RUN] ring     %u\n", g_run_ring);
     printf("[RUN] status   %d\n", status);
     printf("[RUN] past_end %d\n", past_end);
     printf("[RUN] bytes    %u\n", off);
     printf("[RUN] beats    %lu\n", sys->master_beats);
-    printf("[RUN] PC       0x%08X\n", sys->cpu.PC);
-    printf("[RUN] ACC      0x%08X\n", sys->cpu.ACC);
-    printf("[RUN] B        0x%08X\n", sys->cpu.B);
-    printf("[RUN] DR       0x%08X\n", sys->cpu.DR);
-    printf("[RUN] SP       0x%08X\n", sys->cpu.SP);
-    printf("[RUN] SF       0x%08X\n", sys->cpu.SF);
-    printf("[RUN] LNB      0x%08X\n", sys->cpu.LNB);
+    printf("[RUN] PC       0x%08X\n", sys->cpu->PC);
+    {   /* VME_DUMP_MEM=file: the first 4 MB of real store at the end of the run (to read OPERLOG and the like) */
+        const char *df = getenv("VME_DUMP_MEM");
+        FILE *dfp = df ? fopen(df, "wb") : NULL;
+        if (dfp) { for (uint32_t a = 0; a < 0x400000u; a++) fputc(mem_read8_phys(sys, a), dfp); fclose(dfp); }
+    }
+    printf("[RUN] ACC      0x%08X\n", sys->cpu->ACC);
+    printf("[RUN] B        0x%08X\n", sys->cpu->B);
+    printf("[RUN] DR       0x%08X\n", sys->cpu->DR);
+    printf("[RUN] SP       0x%08X\n", sys->cpu->SP);
+    printf("[RUN] SF       0x%08X\n", sys->cpu->SF);
+    printf("[RUN] LNB      0x%08X\n", sys->cpu->LNB);
     /* TOS is program-visible rather than a hardware register (it is absent
      * from SFL.md 10.1's register table), and PRECALL leaves it at the new
      * frame base. Printed so a test can assert that without moving it into a
      * register first. */
-    printf("[RUN] TOS      0x%08X\n", sys->cpu.TOS);
-    printf("[RUN] PSR      0x%08X\n", sys->cpu.PSR);
-    printf("[RUN] CC       %u\n", (unsigned)sys->cpu.cc);
+    printf("[RUN] TOS      0x%08X\n", sys->cpu->TOS);
+    printf("[RUN] PSR      0x%08X\n", sys->cpu->PSR);
+    printf("[RUN] CC       %u\n", (unsigned)sys->cpu->cc);
     /* A window of memory, so a test can check what a program stored without it
      * having to move everything back into a register.  It is LNB-RELATIVE,
      * because that is how L-number operands address data: `K` at LNB+8 is
      * loaded as `L .L 8` -- k" = 2, the L-number bank. A window keyed on
      * absolute addresses reads whatever is at 0x1000-ish and reports zeros for
      * a program that worked. */
-    printf("[RUN] lnb 0x%08X\n", sys->cpu.LNB);
+    printf("[RUN] lnb 0x%08X\n", sys->cpu->LNB);
     /* VME_RUN_MEM_OFFSET (bytes, decimal or 0x hex) moves the window, so a test
      * can read a cell the default window does not reach. Default 0. */
     uint32_t mem_off = 0;
@@ -797,7 +887,7 @@ static int run_program_file(system_t *sys, const char *path) {
     if (mo && *mo) mem_off = (uint32_t)strtoul(mo, NULL, 0);
     printf("[RUN] mem");
     for (uint32_t i = 0; i < 16; i++)
-        printf(" 0x%08X", mem_read32_acr(sys, sys->cpu.LNB + mem_off + 4 * i, cpu_get_acr(sys)));
+        printf(" 0x%08X", mem_read32_acr(sys, sys->cpu->LNB + mem_off + 4 * i, cpu_get_acr(sys)));
     printf("\n");
     return status;
 }
@@ -860,7 +950,7 @@ int main(int argc, char **argv) {
     bus_sync_run(sys, 100);
 
     /* Clear pending interrupts before starting CPU */
-    sys->cpu.pending_interrupts = 0;
+    sys->cpu->pending_interrupts = 0;
 
     /* GROPE discovery after memory is finalized */
     grope_discover(sys);
@@ -891,15 +981,15 @@ int main(int argc, char **argv) {
         }
         if (init_rc != 0) {
             status = 2;
-            sys->cpu.halted = true;
-            sys->cpu.PC = 0;
+            sys->cpu->halted = true;
+            sys->cpu->PC = 0;
         }
-        printf("[CPU] Starting execution from 0x%08X\n", sys->cpu.PC);
+        printf("[CPU] Starting execution from 0x%08X\n", sys->cpu->PC);
     } else {
-        sys->cpu.PC = 0;
-        sys->cpu.halted = true;
+        sys->cpu->PC = 0;
+        sys->cpu->halted = true;
         printf("[BOOT] Host IPL is unsupported; CPU halted\n");
-        printf("[CPU] Starting execution from 0x%08X\n", sys->cpu.PC);
+        printf("[CPU] Starting execution from 0x%08X\n", sys->cpu->PC);
     }
 
     if (!g_demo) {
@@ -908,8 +998,8 @@ int main(int argc, char **argv) {
          * src/include/vme.h and called from nowhere. */
         status = main_loop(sys);
         printf("CPU %s at beat %lu, PC=0x%08X\n",
-               sys->cpu.halted ? "halted" : "STOPPED",
-               sys->master_beats, sys->cpu.PC);
+               sys->cpu->halted ? "halted" : "STOPPED",
+               sys->master_beats, sys->cpu->PC);
     } else {
         printf("CPU halted at beat %lu (demo mode: pre-demo execution skipped)\n", sys->master_beats);
     }

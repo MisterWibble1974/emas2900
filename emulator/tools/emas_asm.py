@@ -26,6 +26,7 @@ Everything here is derived from the sources themselves:
   SR n / SL n            shift right / left
   *                      comment to end of line
 """
+import os
 import re
 
 DECL_WORDS = ('WORD', 'LWORD', 'BYTE', 'VECT', 'BIT', 'FIELD', 'ACODE', 'STRING')
@@ -894,7 +895,8 @@ def assemble(path, verbose=False):
                 LAST_LENGTH[0] = 4
                 del LAST_EXTENTS[:]
                 try:
-                    encode_ins(mn, var, ops, syms, addr[i], equs)
+                    _w = encode_ins(mn, var, ops, syms, addr[i], equs)
+                    _fix_bare16(_w)
                     new = LAST_LENGTH[0]
                 except ExprError:
                     new = 4
@@ -973,6 +975,7 @@ def assemble(path, verbose=False):
             except ExprError as e:
                 diag.append((lineno, str(e), text))
             if w is not None:
+                _fix_bare16(w)
                 if LAST_LENGTH[0] != size[i]:
                     diag.append((lineno, 'length changed after layout', text))
                 img.put(addr[i], w, LAST_LENGTH[0])
@@ -1016,6 +1019,16 @@ LAST_EXTENTS = []
 # Length in bytes of the instruction the last encode_ins call produced (2 or
 # 4).  Set by encode_ins itself, read by assemble() when it lays out addresses.
 LAST_LENGTH = [4]
+
+
+def _fix_bare16(w):
+    """enc16 returns a BARE 16-bit word (bits 15..0) without setting the length, so a bare `.T`/`.B`/(TOS) form was laid
+    out as the 4 bytes `0000 xxxx`; the CPU then ran the first halfword as an illegal opcode 0x00 (dboot22s's dual-OCP
+    path, `ST.B` at OVERLAYS, never ran until a second OCP was configured).  A 32-bit function can never have an
+    all-zero top halfword (function code 0 is not assigned), so a word that fits in 16 bits is a 16-bit instruction.
+    Opt-in (EMAS_ASM_BARE16=1): tools/make_stape.py re-encodes these forms from the old 4-byte layout for the S series."""
+    if w is not None and 0 <= w <= 0xFFFF and LAST_LENGTH[0] == 4 and os.environ.get('EMAS_ASM_BARE16'):
+        LAST_LENGTH[0] = 2
 
 
 def split_extent(op):

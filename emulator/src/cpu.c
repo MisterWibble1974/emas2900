@@ -49,7 +49,7 @@ static scu1_state_t scu1_state = {0};
  * instruction.  That single truncation was behind the whole family of "raw
  * operand" defects the 2026-10-01 audit found and this session fixed one at a
  * time -- op_sl, op_slb, op_lb, op_raln, op_lxn and op_asf were each corrected
- * individually by reading sys->cpu.insn_n instead.  With the parameter this wide
+ * individually by reading sys->cpu->insn_n instead.  With the parameter this wide
  * that workaround is no longer needed anywhere, and handlers that take a literal
  * can simply use `operand`.
  *
@@ -75,14 +75,14 @@ extern void dcu2_process_pending(system_t *sys);
 /* A process is privileged when it runs at ring 0 or has the PRIV bit of its PSR set (Order Code 9.1;
  * CHOPFIX starts CHOPSUPE at ACR 1 with PRIV = 1). */
 static inline bool is_kernel_mode(system_t *sys) {
-    return (cpu_get_acr(sys) & ACR_RING_MASK) == ACR_RING_KERNEL || (sys->cpu.PSR & PSR_PRIV) != 0;
+    return (cpu_get_acr(sys) & ACR_RING_MASK) == ACR_RING_KERNEL || (sys->cpu->PSR & PSR_PRIV) != 0;
 }
 
 static inline bool require_kernel(system_t *sys, const char *instr_name) {
     if (!is_kernel_mode(sys)) {
         printf("[CPU] Privileged instruction '%s' attempted at ring %d — trapping\n", instr_name, cpu_get_acr(sys));
-        sys->cpu.acr_fault_kind = ACR_FAULT_PRIVILEGED;
-        cpu_raise_trap(sys, VECT_ACR_VIOLATION, sys->cpu.PC);
+        sys->cpu->acr_fault_kind = ACR_FAULT_PRIVILEGED;
+        cpu_raise_trap(sys, VECT_ACR_VIOLATION, sys->cpu->PC);
         return false;
     }
     return true;
@@ -110,11 +110,11 @@ static void cpu_init_privilege_matrix(system_t *sys);
  * jump and every negative literal a wildly wrong forward one. */
 static inline int32_t insn_n_signed(system_t *sys) {
     /* A 16-bit form's N is 7 bits (-64..63): `J 1A76` is J -10, the %CYCLE back-jump, not +118. */
-    if (sys->cpu.insn_short) {
-        int32_t i = (int32_t)(sys->cpu.insn_n & 0x7Fu);
+    if (sys->cpu->insn_short) {
+        int32_t i = (int32_t)(sys->cpu->insn_n & 0x7Fu);
         return (i & 0x40) ? i - 0x80 : i;
     }
-    uint32_t n = sys->cpu.insn_n & 0x3FFFFu;
+    uint32_t n = sys->cpu->insn_n & 0x3FFFFu;
     return (n & 0x20000u) ? (int32_t)(n | 0xFFFC0000u) : (int32_t)n;
 }
 
@@ -123,8 +123,8 @@ static inline int32_t insn_n_signed(system_t *sys) {
  * (SFL.md 5.1, -64..+63), held unextended in insn_n, so it is sign-extended from
  * bit 6.  Without this, `IAD -1` in the short form added +127. */
 static inline int32_t literal_operand_signed(system_t *sys) {
-    if (sys->cpu.insn_short) {
-        int32_t i = (int32_t)(sys->cpu.insn_n & 0x7Fu);
+    if (sys->cpu->insn_short) {
+        int32_t i = (int32_t)(sys->cpu->insn_n & 0x7Fu);
         return (i & 0x40) ? i - 0x80 : i;
     }
     return insn_n_signed(sys);
@@ -140,13 +140,13 @@ static inline int32_t literal_operand_signed(system_t *sys) {
  * same defect from the other end -- 0x1FFFF arrives as 0xFFFF -- so an unsigned
  * compare against a large literal was comparing against 65535. */
 static inline uint32_t insn_n_unsigned(system_t *sys) {
-    return sys->cpu.insn_n & 0x3FFFFu;
+    return sys->cpu->insn_n & 0x3FFFFu;
 }
 /* A literal LOADED into a register: a 16-bit form's 7-bit N is signed (-64..63, imp8004's PSF1 range test),
  * so `LB -1` is -1, not 127; a 32-bit form keeps the 18-bit unsigned reading the tests pin. */
 static inline uint32_t insn_lit_load(system_t *sys) {
-    if (sys->cpu.insn_short) {
-        int32_t i = (int32_t)(sys->cpu.insn_n & 0x7Fu);
+    if (sys->cpu->insn_short) {
+        int32_t i = (int32_t)(sys->cpu->insn_n & 0x7Fu);
         return (uint32_t)((i & 0x40) ? i - 0x80 : i);
     }
     return (uint32_t)insn_n_signed(sys);   /* 18-bit N sign-extended (imp8004 emits X'FFFF0015' as an 18-bit literal) */
@@ -183,10 +183,10 @@ static inline void store_advance_frame_if_top_of_stack(system_t *sys,
     /* A store that faulted has already switched stacks (the handler's SF is now in force); raising THAT by a word
      * left the local controller's VS handler popping one word too high and reading a stale parameter. */
     if (g_trap_seq != g_insn_trap_seq0) return;
-    if (sys->cpu.insn_form == ADDR_TOS ||
-        sys->cpu.insn_form == ADDR_TOS_INDIRECT ||
-        sys->cpu.insn_form == ADDR_TOS_INDIRECT_B)
-        sys->cpu.SF += words * 4u;      /* SF is a byte address; a stacked word is four of them */
+    if (sys->cpu->insn_form == ADDR_TOS ||
+        sys->cpu->insn_form == ADDR_TOS_INDIRECT ||
+        sys->cpu->insn_form == ADDR_TOS_INDIRECT_B)
+        sys->cpu->SF += words * 4u;      /* SF is a byte address; a stacked word is four of them */
 }
 
 /* ---- The stack lives in store ------------------------------------------------------------
@@ -248,14 +248,14 @@ static inline uint32_t mmu_translate_write(system_t *sys, uint32_t va) {
     return mmu_translate_access(sys, va, cpu_get_acr(sys), MEM_ACCESS_WRITE);
 }   /* the last operand virtual address evaluated (for page-crossing doublewords) */
 static inline uint32_t insn_operand_addr(system_t *sys, uint32_t literal) {
-    if (sys->cpu.insn_form == ADDR_LITERAL ||
-        sys->cpu.insn_form == ADDR_UNASSIGNED)
+    if (sys->cpu->insn_form == ADDR_LITERAL ||
+        sys->cpu->insn_form == ADDR_UNASSIGNED)
         return (g_opva = literal);
-    return (g_opva = sys->cpu.insn_addr);
+    return (g_opva = sys->cpu->insn_addr);
 }
 /* Write a word at SF + byte_off: one of the pushes (SF itself is advanced by the caller). */
 static inline void cpu_stack_put(system_t *sys, uint32_t byte_off, uint32_t v) {
-    uint32_t phys = mmu_translate_write(sys, sys->cpu.SF + byte_off);
+    uint32_t phys = mmu_translate_write(sys, sys->cpu->SF + byte_off);
     if (phys != ~0u) mem_write32_xlated(sys, phys, v);
 }
 
@@ -312,11 +312,11 @@ static inline void store_second(system_t *sys, uint32_t phys, uint32_t v) {
 #define ITEM_STR4 8u      /* a 4-byte string (X'58000004'): four bytes from any byte address */
 static inline bool item_is_narrow(const system_t *sys)
 {
-    return sys->cpu.insn_item == 1u || sys->cpu.insn_item == 2u || sys->cpu.insn_item == ITEM_STR4 || sys->cpu.insn_item >= ITEM_BIT;
+    return sys->cpu->insn_item == 1u || sys->cpu->insn_item == 2u || sys->cpu->insn_item == ITEM_STR4 || sys->cpu->insn_item >= ITEM_BIT;
 }
 static inline void mem_write_bit(system_t *sys, uint32_t vaddr, uint32_t value)
 {
-    const uint8_t mask = (uint8_t)(0x80u >> (sys->cpu.insn_item - ITEM_BIT));
+    const uint8_t mask = (uint8_t)(0x80u >> (sys->cpu->insn_item - ITEM_BIT));
     const uint8_t old = mem_read8_acr(sys, vaddr, cpu_get_acr(sys));
     mem_write8_acr(sys, vaddr, (uint8_t)((value & 1u) ? (old | mask) : (old & ~mask)), cpu_get_acr(sys));
 }
@@ -327,16 +327,16 @@ static inline void mem_write_bit(system_t *sys, uint32_t vaddr, uint32_t value)
  * parameters rely on it: `SLB (DR)` with DR a byte-string descriptor loads the length byte. */
 static inline uint32_t mem_read_item(system_t *sys, uint32_t vaddr, uint32_t phys)
 {
-    if (sys->cpu.insn_item >= ITEM_BIT)
-        return (mem_read8_acr(sys, vaddr, cpu_get_acr(sys)) >> (7u - (sys->cpu.insn_item - ITEM_BIT))) & 1u;
-    if (sys->cpu.insn_item == ITEM_STR4) {
+    if (sys->cpu->insn_item >= ITEM_BIT)
+        return (mem_read8_acr(sys, vaddr, cpu_get_acr(sys)) >> (7u - (sys->cpu->insn_item - ITEM_BIT))) & 1u;
+    if (sys->cpu->insn_item == ITEM_STR4) {
         uint32_t v = 0u;
         for (uint32_t i = 0; i < 4u; i++) v = v << 8 | mem_read8_acr(sys, vaddr + i, cpu_get_acr(sys));
         return v;
     }
-    if (sys->cpu.insn_item == 1u)
+    if (sys->cpu->insn_item == 1u)
         return mem_read8_acr(sys, vaddr, cpu_get_acr(sys));
-    if (sys->cpu.insn_item == 2u)
+    if (sys->cpu->insn_item == 2u)
         return ((uint32_t)mem_read8_acr(sys, vaddr, cpu_get_acr(sys)) << 8) |
                mem_read8_acr(sys, vaddr + 1u, cpu_get_acr(sys));
     return mem_read32_phys(sys, phys);
@@ -348,20 +348,20 @@ static inline uint32_t mem_read_item(system_t *sys, uint32_t vaddr, uint32_t phy
 static bool g_is_read_trapped;
 bool cpu_image_store_read(system_t *sys, uint32_t n, uint32_t *out);
 static void is_read_checked(system_t *sys, uint32_t *out) {
-    uint8_t d0 = sys->cpu.trap_depth;
-    cpu_image_store_read(sys, sys->cpu.is_operand_loc, out);
-    g_is_read_trapped = (sys->cpu.trap_depth != d0);
+    uint8_t d0 = sys->cpu->trap_depth;
+    cpu_image_store_read(sys, sys->cpu->is_operand_loc, out);
+    g_is_read_trapped = (sys->cpu->trap_depth != d0);
 }
 static bool arith_operand(system_t *sys, uint32_t operand, uint32_t *out) {
-    if (sys->cpu.insn_form == ADDR_LITERAL ||
-        sys->cpu.insn_form == ADDR_UNASSIGNED) {
+    if (sys->cpu->insn_form == ADDR_LITERAL ||
+        sys->cpu->insn_form == ADDR_UNASSIGNED) {
         *out = (uint32_t)literal_operand_signed(sys);
         return true;
     }
     /* The `B` operand form (k" = 7, k' = 0) names the B register itself: its value is the
      * operand, not the word of store whose address B holds (`LDB %B` in MOVE). */
-    if (sys->cpu.insn_form == ADDR_B) {
-        *out = sys->cpu.B;
+    if (sys->cpu->insn_form == ADDR_B) {
+        *out = sys->cpu->B;
         return true;
     }
     /* An image-store operand (`mn.G N` / `mn.GB`) names a HARDWARE REGISTER,
@@ -369,7 +369,7 @@ static bool arith_operand(system_t *sys, uint32_t operand, uint32_t *out) {
      * store handlers resolve it.  cpu_image_store_read() raises the program
      * error itself, so a refused access returns false and the caller performs
      * no architectural effect. */
-    if (sys->cpu.is_operand_valid) {
+    if (sys->cpu->is_operand_valid) {
         is_read_checked(sys, out);
         return !g_is_read_trapped;
     }
@@ -386,10 +386,10 @@ static bool arith_operand(system_t *sys, uint32_t operand, uint32_t *out) {
  * them; the shifts and now the integer arithmetic group use them too. */
 /* 64-bit accumulator access in the MS-word-first convention (ACC = bits 0-31, ACC_HI = bits 32-63) that LSD, ST, LUH,
  * descriptors and the stack use.  dec_acc_get/put (ACC_HI:ACC) predate it and still serve the integer/decimal arithmetic. */
-static inline uint64_t acc64_ms_get(const system_t *sys) { return ((uint64_t)sys->cpu.ACC << 32) | sys->cpu.ACC_HI; }
-static inline void acc64_ms_put(system_t *sys, uint64_t v) { sys->cpu.ACC = (uint32_t)(v >> 32); sys->cpu.ACC_HI = (uint32_t)v; }
-static inline uint64_t accm_get(const system_t *sys, uint8_t acs) { return acs == 2 ? acc64_ms_get(sys) : (uint64_t)sys->cpu.ACC; }
-static inline void accm_put(system_t *sys, uint8_t acs, uint64_t v) { if (acs == 2) acc64_ms_put(sys, v); else sys->cpu.ACC = (uint32_t)v; }
+static inline uint64_t acc64_ms_get(const system_t *sys) { return ((uint64_t)sys->cpu->ACC << 32) | sys->cpu->ACC_HI; }
+static inline void acc64_ms_put(system_t *sys, uint64_t v) { sys->cpu->ACC = (uint32_t)(v >> 32); sys->cpu->ACC_HI = (uint32_t)v; }
+static inline uint64_t accm_get(const system_t *sys, uint8_t acs) { return acs == 2 ? acc64_ms_get(sys) : (uint64_t)sys->cpu->ACC; }
+static inline void accm_put(system_t *sys, uint8_t acs, uint64_t v) { if (acs == 2) acc64_ms_put(sys, v); else sys->cpu->ACC = (uint32_t)v; }
 static inline uint64_t dec_acc_get(system_t *sys, uint8_t acs);
 static inline void    dec_acc_put(system_t *sys, uint8_t acs, uint64_t v);
 
@@ -429,13 +429,13 @@ static inline void    dec_acc_put(system_t *sys, uint8_t acs, uint64_t v);
 static bool arith_operand_wide(system_t *sys, uint32_t operand, uint8_t acs,
                                uint64_t *out)
 {
-    if (sys->cpu.insn_form == ADDR_LITERAL ||
-        sys->cpu.insn_form == ADDR_UNASSIGNED) {
+    if (sys->cpu->insn_form == ADDR_LITERAL ||
+        sys->cpu->insn_form == ADDR_UNASSIGNED) {
         *out = (uint64_t)(int64_t)literal_operand_signed(sys);
         return true;
     }
     /* The `%B` form (k" = 7, k' = 0) names the B register itself, as arith_operand has it. */
-    if (sys->cpu.insn_form == ADDR_B) { *out = sys->cpu.B; return true; }
+    if (sys->cpu->insn_form == ADDR_B) { *out = sys->cpu->B; return true; }
     /* ADDR_LN lands here too: insn_addr is LNB+n and the word there IS the
      * operand, so the wide read is the same read at the instruction's own width. */
     uint32_t addr = insn_operand_addr(sys, operand);
@@ -459,15 +459,15 @@ static bool arith_operand_wide(system_t *sys, uint32_t operand, uint8_t acs,
 static bool logical_operand_wide(system_t *sys, uint32_t operand, uint8_t acs,
                                uint64_t *out)
 {
-    if (sys->cpu.insn_form == ADDR_LITERAL ||
-        sys->cpu.insn_form == ADDR_UNASSIGNED) {
+    if (sys->cpu->insn_form == ADDR_LITERAL ||
+        sys->cpu->insn_form == ADDR_UNASSIGNED) {
         /* A SHORT-form literal is a signed 7-bit field (-64..63): `AND (\7)` is encoded as 0x78 and must mask with
          * 0xFFFFFFF8, not 0x78.  Long forms keep the zero-extended 18-bit field the tests pin. */
-        *out = sys->cpu.insn_short ? (uint64_t)(int64_t)literal_operand_signed(sys)
+        *out = sys->cpu->insn_short ? (uint64_t)(int64_t)literal_operand_signed(sys)
                                    : (uint64_t)insn_n_unsigned(sys);
         return true;
     }
-    if (sys->cpu.insn_form == ADDR_B) { *out = sys->cpu.B; return true; }
+    if (sys->cpu->insn_form == ADDR_B) { *out = sys->cpu->B; return true; }
     uint32_t addr = insn_operand_addr(sys, operand);
     uint32_t phys = mmu_translate_check(sys, addr);
     if (phys == ~0u) return false;
@@ -505,7 +505,7 @@ static inline uint64_t arith_operand_zx(uint8_t acs, uint64_t raw)
  * `cc` and the PSR's own CC field (bits 28-29, PSR_CC_SHIFT) are the same
  * quantity stored twice, and five handlers were writing the first while nothing
  * ever wrote the second -- so they could drift, and would.  cpu_set_cc sets
- * both; nothing else should assign sys->cpu.cc.
+ * both; nothing else should assign sys->cpu->cc.
   *
  *  The layout note in vme.h is the reason this matters: the condition code is
  * 2 bits at 28-29, and the accumulator size 2 bits at 30-31, the same positions
@@ -514,7 +514,7 @@ static inline uint64_t arith_operand_zx(uint8_t acs, uint64_t raw)
  * THE CLEAR MASK WAS NOT SHIFTED, so the two writes disagreed and the PSR's CC
  * field could only ever GROW:
  *
- *     sys->cpu.PSR & ~(uint32_t)PSR_CC_MASK      <- clears bits 0 and 1
+ *     sys->cpu->PSR & ~(uint32_t)PSR_CC_MASK      <- clears bits 0 and 1
  *     | (cc << PSR_CC_SHIFT)                     <- ORs bits 28-29
  *
  * Bits 0-1 are documented unused (vme.h: "bits 0-7 unused"), so nothing
@@ -526,9 +526,9 @@ static inline uint64_t arith_operand_zx(uint8_t acs, uint64_t raw)
  * so only ever one OR -- never saw it.  The mask has to be shifted the same way
  * the value is, exactly as cpu_set_acs and cpu_set_acr already do. */
 static void cpu_set_cc(system_t *sys, uint8_t cc) {
-    sys->cpu.cc = (uint8_t)(cc & 3u);
-    sys->cpu.PSR = (sys->cpu.PSR & ~((uint32_t)PSR_CC_MASK << PSR_CC_SHIFT))
-                  | (((uint32_t)sys->cpu.cc & PSR_CC_MASK) << PSR_CC_SHIFT);
+    sys->cpu->cc = (uint8_t)(cc & 3u);
+    sys->cpu->PSR = (sys->cpu->PSR & ~((uint32_t)PSR_CC_MASK << PSR_CC_SHIFT))
+                  | (((uint32_t)sys->cpu->cc & PSR_CC_MASK) << PSR_CC_SHIFT);
 }
 
 /* Set the condition implied by a single RESULT value.
@@ -638,54 +638,32 @@ static uint8_t cc_sign_pair(int32_t first, int32_t second) {
  * instruction).  Note this adds trap SITES; the masked-interrupt work deferred in
  * ORDER-CODE.md is a different mechanism and is untouched. */
 static inline bool cpu_store_to_literal(system_t *sys, uint8_t opcode) {
-    if (sys->cpu.insn_form != ADDR_LITERAL &&
-        sys->cpu.insn_form != ADDR_UNASSIGNED) return false;
+    if (sys->cpu->insn_form != ADDR_LITERAL &&
+        sys->cpu->insn_form != ADDR_UNASSIGNED) return false;
     fprintf(stderr, "[CPU] %02X with a literal operand: 12.8/12.1 Store to "
             "literal -- program error\n", opcode);
-    cpu_raise_trap(sys, VECT_PROGRAM_TRAP, sys->cpu.PC);
+    cpu_raise_trap(sys, VECT_PROGRAM_TRAP, sys->cpu->PC);
     return true;
 }
 
 static inline void cpu_clear_ov(system_t *sys) {
-    sys->cpu.PSR &= ~(uint32_t)PSR_OV;
+    sys->cpu->PSR &= ~(uint32_t)PSR_OV;
 }
 
 /* AN INSTRUCTION THAT IS NOT IMPLEMENTED SAYS SO.
  *
- * Each of the handlers below used to be
- *
- *     static void op_XXX(system_t *sys, uint8_t reg, uint16_t operand)
- *     { (void)reg; (void)operand; sys->master_beats += n; }
- *
- * i.e. it advanced the beat counter and did NOTHING ELSE -- no diagnostic, no
- * trap, no log.  There were 32 of them, a quarter of the 128 function codes,
- * and they were not random: the whole decimal/scaled-integer group (CBIN CDEC
- * DMDV DMYD DSH RSC RMYD), the whole pack/unpack/insert group (PK SUPK INS),
- * the character bridge (COM COMA EXP), the S-suffixed secondary compares
- * (ANDS ORS NEQS SWEQ SWNE CPS), and the moves and misc group (MV MVL SIG
- * TEST ROT MODD INCT TDEC TTR VAL CHOV).
- *
- * A guest program using any of them computed garbage and reported no error at
- * all.  The decode conformance suite could not see it, because that checks a
- * word resolves to a mnemonic and a length, which these all did; and gcov
- * confirmed none of them had ever been executed by any test in the project.
- *
- * They still do not do the arithmetic, and each one that has since been
- * implemented was because its sheet turned out to be completely specified, not
- * because the group was worked through: `CBIN CDEC` (9.43/9.44), `DSH` (9.35),
- * `COMA`/`EXPA` (11.1), `INCT`/`TDEC` (11.2) and `TEST` (11.5) came out of
- * pp144-145 and pp178-186 being read rather than swept.  Twenty-seven still
- * refuse.  What remains true of all of them is that the machine now says "not
- * implemented" instead of quietly behaving as though it had.  That is the same
- * decision op_stuh and op_mpsr already make, and the report names the code so it
- * can be looked up.
+ * Handlers used to advance the beat counter and do nothing else, so a guest using one computed garbage without any
+ * report.  This is the report.  Every 2900 order code the EMAS sources use now has a real handler (checked 2026-12-10
+ * against every `*OP` in emas2/, IBM-hosted emas3 code apart); SCMP, an emulator extension no source uses, is the only
+ * caller.  Handlers that cannot do part of their job (the T/DT/IT/MIT forms of SL, indirect-form refusal) say so in their
+ * own comments, and the 128-bit forms (LSQ SLSQ STUH ACS=3) are implemented with ACC_Q2/ACC_Q3.
  */
 static void cpu_report_unimplemented(system_t *sys, const char *mn, uint8_t code)
 {
     printf("[CPU] %s is NOT IMPLEMENTED: it decoded at PC=0x%08X and was "
            "executed as a no-op, so no architectural effect took place and "
            "nothing else will report it.  Any program using it is computing "
-           "garbage from here on.\n", mn, sys->cpu.PC);
+           "garbage from here on.\n", mn, sys->cpu->PC);
     (void)code;
 }
 
@@ -708,15 +686,15 @@ static void cpu_report_unimplemented(system_t *sys, const char *mn, uint8_t code
  * so a machine that has never been told otherwise is in **EBCDIC** mode.  Every
  * witness for SUPK's digit paths must say which mode it is in for that reason.
  */
-uint32_t cpu_get_ssr(const system_t *sys) { return sys->cpu.SSR; }
+uint32_t cpu_get_ssr(const system_t *sys) { return sys->cpu->SSR; }
 
 /* SSR bits 26-27 are the processor identifier -- the OCP port this processor sits on (PSD 3.2.1, "PI"); they come from the
  * hardware, not from what a program stores.  CHOPSUPE reads it as `(SSR>>26)&3` for IPL OCP PORT, and the supervisor derives
  * its per-OCP segment numbers from it (I = 2*port+8 for a P-series machine, whose OCPs are ports 2 and 3 -- port 0 would put
- * the OCP's stack at the loader's code segment 8).  A 2950-class OCP with SMAC/SAC is port 2: the front end sets sys->cpu.ocp_port (0 = bare tests). */
+ * the OCP's stack at the loader's code segment 8).  A 2950-class OCP with SMAC/SAC is port 2: the front end sets sys->cpu->ocp_port (0 = bare tests). */
 static inline uint32_t cpu_ssr_keep_pi_for(const system_t *sys, uint32_t val) {
-    if (sys->cpu.ocp_port == 0u) return val;       /* no port supplied (bare tests): SSR is an opaque word */
-    return (val & ~SSR_PI_MASK) | ((uint32_t)(sys->cpu.ocp_port & 3u) << 26);
+    if (sys->cpu->ocp_port == 0u) return val;       /* no port supplied (bare tests): SSR is an opaque word */
+    return (val & ~SSR_PI_MASK) | ((uint32_t)(sys->cpu->ocp_port & 3u) << 26);
 }
 
 /* Returns false -- and leaves SSR untouched -- when the caller is not privileged
@@ -724,14 +702,14 @@ static inline uint32_t cpu_ssr_keep_pi_for(const system_t *sys, uint32_t val) {
 bool cpu_set_ssr(system_t *sys, uint32_t val)
 {
     /* PRIV (PSR bit 13) grants what the kernel ring does -- CHOPSUPE runs at ACR 1 with PRIV set. */
-    if (cpu_get_acr(sys) != ACR_RING_KERNEL && !(sys->cpu.PSR & PSR_PRIV)) {
+    if (cpu_get_acr(sys) != ACR_RING_KERNEL && !(sys->cpu->PSR & PSR_PRIV)) {
         fprintf(stderr, "[CPU] a store to the System Status Register at ring %u: SSR is "
                 "access class 3 with 'write privilege as for PSR', so only the "
                 "kernel ring may write it (PSD 3.2.1) -- unchanged\n",
                 cpu_get_acr(sys));
         return false;
     }
-    sys->cpu.SSR = cpu_ssr_keep_pi_for(sys, val);
+    sys->cpu->SSR = cpu_ssr_keep_pi_for(sys, val);
     return true;
 }
 
@@ -777,10 +755,10 @@ static inline uint8_t desc_size_of(uint32_t w) { return (uint8_t)((w >> 27) & 7u
 #define DESC_USC_BIT  (1u << 25)
 #define DESC_BCI_BIT  (1u << 24)
 #define DESC_BOUND(w) ((w) & 0x00FFFFFFu)
-static inline uint8_t desc_type(const system_t *sys) { return desc_type_of(sys->cpu.DR); }
-static inline uint8_t desc_size(const system_t *sys) { return desc_size_of(sys->cpu.DR); }
+static inline uint8_t desc_type(const system_t *sys) { return desc_type_of(sys->cpu->DR); }
+static inline uint8_t desc_size(const system_t *sys) { return desc_size_of(sys->cpu->DR); }
 static inline uint32_t desc_bound(const system_t *sys)
-{ return DESC_BOUND(sys->cpu.DR); }              /* bits 8-31: the low 24 bits */
+{ return DESC_BOUND(sys->cpu->DR); }              /* bits 8-31: the low 24 bits */
 /* §2.1's size codes: 1 bit = 0, 8 = 3, 16 = 4, 32 = 5, 64 = 6, 128 = 7.
  *
  * There is ONE table and it is `modd_scaled()`, above, expressed in PLACES rather
@@ -824,14 +802,14 @@ static inline uint32_t desc_bound(const system_t *sys)
  * refuse programs the sheet permits. */
 static bool inct_tdec_operand_ok(system_t *sys, uint8_t opcode)
 {
-    switch (sys->cpu.insn_form) {
+    switch (sys->cpu->insn_form) {
         case ADDR_LITERAL: case ADDR_UNASSIGNED:
         case ADDR_IS:       case ADDR_TOS:
         case ADDR_B:        case ADDR_PC:
             fprintf(stderr, "[CPU] %02X with this operand form: 11.2 lists "
                     "Literal, IS, TOS, B and (PC+N) as incorrect operand types "
                     "(12.8/12.2) -- the operand is left unchanged\n", opcode);
-            cpu_raise_trap(sys, VECT_PROGRAM_TRAP, sys->cpu.PC);
+            cpu_raise_trap(sys, VECT_PROGRAM_TRAP, sys->cpu->PC);
             return false;
         default: break;
     }
@@ -839,7 +817,7 @@ static bool inct_tdec_operand_ok(system_t *sys, uint8_t opcode)
      * a vector (type 0) descriptor with size code 32 bits."  Every indirect form
      * is listed explicitly, because the enum's order is grouped by BASE register
      * rather than by directness and a range test would wrongly catch (XNB+N). */
-    switch (sys->cpu.insn_form) {
+    switch (sys->cpu->insn_form) {
         case ADDR_LNB_INDIRECT: case ADDR_LNB_INDIRECT_B:
         case ADDR_XNB_INDIRECT: case ADDR_XNB_INDIRECT_B:
         case ADDR_PC_INDIRECT:  case ADDR_PC_INDIRECT_B:
@@ -853,7 +831,7 @@ static bool inct_tdec_operand_ok(system_t *sys, uint8_t opcode)
                         "(= %u), and DR holds type %u size %u -- the operand is "
                         "left unchanged\n",
                         opcode, DESC_SIZE_32, desc_type(sys), desc_size(sys));
-                cpu_raise_trap(sys, VECT_PROGRAM_TRAP, sys->cpu.PC);
+                cpu_raise_trap(sys, VECT_PROGRAM_TRAP, sys->cpu->PC);
                 return false;
             }
             break;
@@ -869,11 +847,11 @@ static void op_nop(system_t *sys, uint8_t reg, uint32_t operand) { (void)sys; (v
 __attribute__((unused))
 static void op_unknown(system_t *sys, uint8_t reg, uint32_t operand) {
     (void)reg; (void)operand;
-    printf("[CPU] Illegal opcode at PC=0x%08X — trapping to VECT_PROGRAM_TRAP\n", sys->cpu.PC);
-    cpu_raise_trap(sys, VECT_PROGRAM_TRAP, sys->cpu.PC);
+    printf("[CPU] Illegal opcode at PC=0x%08X — trapping to VECT_PROGRAM_TRAP\n", sys->cpu->PC);
+    cpu_raise_trap(sys, VECT_PROGRAM_TRAP, sys->cpu->PC);
 }
 static void op_halt(system_t *sys, uint8_t reg, uint32_t operand) {
-    (void)reg; (void)operand; sys->cpu.halted = true; sys->master_beats += 2;
+    (void)reg; (void)operand; sys->cpu->halted = true; sys->master_beats += 2;
 }
 /* L 60 (5.1) "ACC' = OP,..,..; OV' = 0".  The destination is the ACC because
  * the OPCODE says so -- the instruction word carries no register field (see the
@@ -910,38 +888,38 @@ static void op_load(system_t *sys, uint8_t reg, uint32_t operand) {
     if (acs == 0 || acs == 3) {
         fprintf(stderr, "[CPU] L 60 with ACS = %u: the accumulator width is not "
                 "modelled -- ACC unchanged\n", acs);
-        cpu_raise_trap(sys, VECT_PROGRAM_TRAP, sys->cpu.PC);
+        cpu_raise_trap(sys, VECT_PROGRAM_TRAP, sys->cpu->PC);
         return;
     }
     /* ACC is the MORE significant word.  At ACS = 2, a value narrower than 64 bits
      * (a 32-bit image-store word; a literal, which cannot reach 64 bits at all) is
      * zero-extended by clearing ACC and placing the value in ACC_HI, the LESS
      * significant word -- the same rule op_lsd's literal form follows. */
-    if (acs == 2) sys->cpu.ACC = 0; else sys->cpu.ACC_HI = 0;
+    if (acs == 2) sys->cpu->ACC = 0; else sys->cpu->ACC_HI = 0;
     uint32_t is_loc;
     if (cpu_image_store_operand(sys, &is_loc)) {
         /* An image-store word is 32 bits whatever ACS says, so the upper half is
          * left as the zero just set.  A faulted read does not retire. */
         if (g_is_read_trapped) { sys->master_beats += 2; return; }
-        if (acs == 2 && IMG_BLOCK(sys->cpu.is_operand_loc) == 3u && cpu_is_scu1(sys)) {
-            uint64_t v = scu1_block3_read64(sys, sys->cpu.is_operand_loc);
-            sys->cpu.ACC    = (uint32_t)(v >> 32);
-            sys->cpu.ACC_HI = (uint32_t)(v & 0xFFFFFFFFULL);
+        if (acs == 2 && IMG_BLOCK(sys->cpu->is_operand_loc) == 3u && cpu_is_scu1(sys)) {
+            uint64_t v = scu1_block3_read64(sys, sys->cpu->is_operand_loc);
+            sys->cpu->ACC    = (uint32_t)(v >> 32);
+            sys->cpu->ACC_HI = (uint32_t)(v & 0xFFFFFFFFULL);
         } else if (acs == 2) {
-            sys->cpu.ACC_HI = is_loc;
+            sys->cpu->ACC_HI = is_loc;
         } else {
-            sys->cpu.ACC = is_loc;
+            sys->cpu->ACC = is_loc;
         }
-    } else if (sys->cpu.insn_form == ADDR_LITERAL ||
-        sys->cpu.insn_form == ADDR_UNASSIGNED) {
-        if (acs == 2) sys->cpu.ACC_HI = insn_lit_load(sys);
-        else          sys->cpu.ACC    = insn_lit_load(sys);
+    } else if (sys->cpu->insn_form == ADDR_LITERAL ||
+        sys->cpu->insn_form == ADDR_UNASSIGNED) {
+        if (acs == 2) sys->cpu->ACC_HI = insn_lit_load(sys);
+        else          sys->cpu->ACC    = insn_lit_load(sys);
     } else {
         uint32_t phys = mmu_translate_check(sys, insn_operand_addr(sys, operand));
         if (phys == ~0u) { sys->master_beats += 2; return; }
-        sys->cpu.ACC = mem_read32_phys(sys, phys);
+        sys->cpu->ACC = mem_read32_phys(sys, phys);
         if (acs == 2)
-            sys->cpu.ACC_HI = mem_read32_phys(sys, pnext(sys, phys));
+            sys->cpu->ACC_HI = mem_read32_phys(sys, pnext(sys, phys));
     }
     /* CC unaltered: 5.1 (ocp.pdf p52, sheet 5.1) says "CC : Unaltered" for
      * Load (L) #60.  The call this replaces was `update_psr_flags`, i.e.
@@ -973,14 +951,14 @@ static void op_load(system_t *sys, uint8_t reg, uint32_t operand) {
  * (chop22bs.imp:2282 `IST_SSR=X'01800FFF'`, sup29gs.imp:1384). */
 static bool cpu_image_store_operand(system_t *sys, uint32_t *out)
 {
-    if (!sys->cpu.is_operand_valid) return false;
+    if (!sys->cpu->is_operand_valid) return false;
     is_read_checked(sys, out);
     return true;
 }
 
 static void op_lss(system_t *sys, uint8_t reg, uint32_t operand) {
-    uint32_t v = (sys->cpu.insn_form == ADDR_LITERAL ||
-                sys->cpu.insn_form == ADDR_UNASSIGNED)
+    uint32_t v = (sys->cpu->insn_form == ADDR_LITERAL ||
+                sys->cpu->insn_form == ADDR_UNASSIGNED)
                ? insn_lit_load(sys)     /* N: signed 7 bits in a short form (LSS -1 is -1), 18 bits in a long one */
                : 0;
     uint32_t is_loc;
@@ -989,19 +967,19 @@ static void op_lss(system_t *sys, uint8_t reg, uint32_t operand) {
          * not retire and ACC is untouched. */
         if (g_is_read_trapped) { sys->master_beats += 2; return; }
         v = is_loc;
-    } else if (sys->cpu.insn_form == ADDR_B) {
-        v = sys->cpu.B;               /* `LSS %B`: the operand is the B register itself */
-    } else if (sys->cpu.insn_form != ADDR_LITERAL &&
-        sys->cpu.insn_form != ADDR_UNASSIGNED) {
+    } else if (sys->cpu->insn_form == ADDR_B) {
+        v = sys->cpu->B;               /* `LSS %B`: the operand is the B register itself */
+    } else if (sys->cpu->insn_form != ADDR_LITERAL &&
+        sys->cpu->insn_form != ADDR_UNASSIGNED) {
         uint32_t phys = mmu_translate_check(sys, insn_operand_addr(sys, operand));
         if (phys == ~0u) { sys->master_beats += 2; return; }
         if (0) {
             v = 0;
-        } else if (sys->cpu.insn_item == 1u) {   /* an indirect 8-bit vector item, zero-extended */
+        } else if (sys->cpu->insn_item == 1u) {   /* an indirect 8-bit vector item, zero-extended */
             v = mem_read8_acr(sys, insn_operand_addr(sys, operand), cpu_get_acr(sys));
-        } else if (sys->cpu.insn_item >= ITEM_BIT || sys->cpu.insn_item == ITEM_STR4) {   /* a 1-bit item or 4-byte string */
+        } else if (sys->cpu->insn_item >= ITEM_BIT || sys->cpu->insn_item == ITEM_STR4) {   /* a 1-bit item or 4-byte string */
             v = mem_read_item(sys, insn_operand_addr(sys, operand), phys);
-        } else if (sys->cpu.insn_item == 2u) {   /* a 16-bit item */
+        } else if (sys->cpu->insn_item == 2u) {   /* a 16-bit item */
             v = ((uint32_t)mem_read8_acr(sys, insn_operand_addr(sys, operand), cpu_get_acr(sys)) << 8) |
                 mem_read8_acr(sys, insn_operand_addr(sys, operand) + 1u, cpu_get_acr(sys));
         } else
@@ -1010,8 +988,8 @@ static void op_lss(system_t *sys, uint8_t reg, uint32_t operand) {
             v = mem_read32_phys(sys, phys & ~3u);
     }
     (void)reg;
-    sys->cpu.ACC = v;
-    sys->cpu.ACC_HI = 0;          /* a 32-bit load leaves no upper half */
+    sys->cpu->ACC = v;
+    sys->cpu->ACC_HI = 0;          /* a 32-bit load leaves no upper half */
     cpu_set_acs(sys, 1);
     /* CC unaltered: 5.2 (ocp.pdf p52, sheet 5.1) says "CC : Unaltered" for the
      * LSS/LSD/LSQ group.  See op_load for why the call was there. */
@@ -1040,28 +1018,28 @@ static void op_lsd(system_t *sys, uint8_t reg, uint32_t operand) {
      * addr+4 is LS).  A 32-bit value being zero-extended to 64 bits -- the literal and
      * image-store forms below -- therefore clears ACC (the upper half) and places the
      * value in ACC_HI (the lower half), not the other way round. */
-    sys->cpu.ACC = 0;
+    sys->cpu->ACC = 0;
     uint32_t is_loc;
     if (cpu_image_store_operand(sys, &is_loc)) {
         /* An image-store word is 32 bits, so at ACS = 64 the upper half stays the
          * zero just set.  The read happens after the ACS = 2 above, so `mn.G 1`
          * returns the PSR as it now stands -- which is the sheet's order. */
         if (g_is_read_trapped) { sys->master_beats += 2; return; }
-        if (IMG_BLOCK(sys->cpu.is_operand_loc) == 3u && cpu_is_scu1(sys)) {
-            uint64_t v = scu1_block3_read64(sys, sys->cpu.is_operand_loc);
-            sys->cpu.ACC    = (uint32_t)(v >> 32);
-            sys->cpu.ACC_HI = (uint32_t)(v & 0xFFFFFFFFULL);
+        if (IMG_BLOCK(sys->cpu->is_operand_loc) == 3u && cpu_is_scu1(sys)) {
+            uint64_t v = scu1_block3_read64(sys, sys->cpu->is_operand_loc);
+            sys->cpu->ACC    = (uint32_t)(v >> 32);
+            sys->cpu->ACC_HI = (uint32_t)(v & 0xFFFFFFFFULL);
         } else {
-            sys->cpu.ACC_HI = is_loc;
+            sys->cpu->ACC_HI = is_loc;
         }
-    } else if (sys->cpu.insn_form == ADDR_LITERAL ||
-        sys->cpu.insn_form == ADDR_UNASSIGNED) {
-        sys->cpu.ACC_HI = insn_lit_load(sys);
+    } else if (sys->cpu->insn_form == ADDR_LITERAL ||
+        sys->cpu->insn_form == ADDR_UNASSIGNED) {
+        sys->cpu->ACC_HI = insn_lit_load(sys);
     } else {
         uint32_t phys = mmu_translate_check(sys, insn_operand_addr(sys, operand));
         if (phys == ~0u) { sys->master_beats += 2; return; }
-        sys->cpu.ACC    = mem_read32_phys(sys, phys);
-        sys->cpu.ACC_HI = mem_read32_phys(sys, pnext(sys, phys));
+        sys->cpu->ACC    = mem_read32_phys(sys, phys);
+        sys->cpu->ACC_HI = mem_read32_phys(sys, pnext(sys, phys));
     }
     /* CC unaltered: 5.2 (ocp.pdf p52, sheet 5.1) says "CC : Unaltered" for the
      * LSS/LSD/LSQ group.  See op_load for why the call was there. */
@@ -1080,31 +1058,25 @@ uint8_t cpu_get_acs(system_t *sys);
 static void cpu_save_accumulator(system_t *sys, uint32_t a[4])
 {
     if (cpu_get_acs(sys) == 3) {
-        a[0] = sys->cpu.ACC; a[1] = sys->cpu.ACC_HI; a[2] = sys->cpu.ACC_Q2; a[3] = sys->cpu.ACC_Q3;
+        a[0] = sys->cpu->ACC; a[1] = sys->cpu->ACC_HI; a[2] = sys->cpu->ACC_Q2; a[3] = sys->cpu->ACC_Q3;
     } else {
-        a[0] = 0; a[1] = 0; a[2] = sys->cpu.ACC; a[3] = sys->cpu.ACC_HI;
+        a[0] = 0; a[1] = 0; a[2] = sys->cpu->ACC; a[3] = sys->cpu->ACC_HI;
     }
 }
 static void cpu_load_accumulator(system_t *sys, const uint32_t a[4])
 {
     if (cpu_get_acs(sys) == 3) {
-        sys->cpu.ACC = a[0]; sys->cpu.ACC_HI = a[1]; sys->cpu.ACC_Q2 = a[2]; sys->cpu.ACC_Q3 = a[3];
+        sys->cpu->ACC = a[0]; sys->cpu->ACC_HI = a[1]; sys->cpu->ACC_Q2 = a[2]; sys->cpu->ACC_Q3 = a[3];
     } else {
-        sys->cpu.ACC = a[2]; sys->cpu.ACC_HI = a[3];
+        sys->cpu->ACC = a[2]; sys->cpu->ACC_HI = a[3];
     }
 }
 
-/* LSQ (66) is "Set ACS 128 & Load" (Order Code 5.2).  It sets ACS = 128 and loads
- * a 128-bit operand.  128 bits is four accumulator words and this machine models
- * 32 and 64 (ACC and ACC_HI, src/include/vme.h), so it is reported rather than
- * half-performed: it used to set ACS = 3 and load 32 bits, which left the
- * machine in a state where every subsequent store and load believed the
- * accumulator was four words wide.
- */
+/* LSQ (66) is "Set ACS 128 & Load" (Order Code 5.2): ACS = 128 and a 128-bit operand, held in ACC, ACC_HI, ACC_Q2, ACC_Q3. */
 static void op_lsq(system_t *sys, uint8_t reg, uint32_t operand) {
     (void)reg;
     uint32_t w[4] = {0, 0, 0, 0};
-    if (sys->cpu.insn_form == ADDR_LITERAL || sys->cpu.insn_form == ADDR_UNASSIGNED) {
+    if (sys->cpu->insn_form == ADDR_LITERAL || sys->cpu->insn_form == ADDR_UNASSIGNED) {
         w[3] = insn_n_unsigned(sys);                 /* a literal is right-justified */
     } else {
         uint32_t addr = insn_operand_addr(sys, operand);
@@ -1114,7 +1086,7 @@ static void op_lsq(system_t *sys, uint8_t reg, uint32_t operand) {
             w[i] = mem_read32_phys(sys, phys);
         }
     }
-    sys->cpu.ACC = w[0]; sys->cpu.ACC_HI = w[1]; sys->cpu.ACC_Q2 = w[2]; sys->cpu.ACC_Q3 = w[3];
+    sys->cpu->ACC = w[0]; sys->cpu->ACC_HI = w[1]; sys->cpu->ACC_Q2 = w[2]; sys->cpu->ACC_Q3 = w[3];
     cpu_set_acs(sys, 3);
     cpu_clear_ov(sys);
     sys->master_beats += 2;
@@ -1145,7 +1117,7 @@ static void op_luh(system_t *sys, uint8_t reg, uint32_t operand) {
     uint8_t acs = cpu_get_acs(sys);
     if (acs == 0) {
         printf("[OCP] LUH 6A with ACS = 0 is a program error (13.4)\n");
-        cpu_raise_trap(sys, VECT_PROGRAM_TRAP, sys->cpu.PC);
+        cpu_raise_trap(sys, VECT_PROGRAM_TRAP, sys->cpu->PC);
         return;
     }
     if (acs == 1) {                      /* 32 -> 64 bits */
@@ -1155,8 +1127,8 @@ static void op_luh(system_t *sys, uint8_t reg, uint32_t operand) {
         if (!arith_operand(sys, operand, &v)) { sys->master_beats += 2; return; }
         /* ACC is bits 0-31 (the word at the lower address) and ACC_HI bits 32-63, as LSD
          * and ST use them: the operand becomes the MS word and the old ACC the LS word. */
-        sys->cpu.ACC_HI = sys->cpu.ACC;
-        sys->cpu.ACC = v;
+        sys->cpu->ACC_HI = sys->cpu->ACC;
+        sys->cpu->ACC = v;
         cpu_set_acs(sys, 2);
         cpu_clear_ov(sys);
     sys->master_beats += 2;
@@ -1164,7 +1136,7 @@ static void op_luh(system_t *sys, uint8_t reg, uint32_t operand) {
     }
     if (acs == 2) {                      /* 64 -> 128 bits: ms half of ACC' = OP,.. (two words) */
         uint32_t w0 = 0, w1 = 0;
-        if (sys->cpu.insn_form == ADDR_LITERAL || sys->cpu.insn_form == ADDR_UNASSIGNED) {
+        if (sys->cpu->insn_form == ADDR_LITERAL || sys->cpu->insn_form == ADDR_UNASSIGNED) {
             w1 = insn_n_unsigned(sys);   /* a literal is right-justified */
         } else {
             uint32_t base = insn_operand_addr(sys, operand);
@@ -1175,10 +1147,10 @@ static void op_luh(system_t *sys, uint8_t reg, uint32_t operand) {
             w1 = mem_read32_phys(sys, p1);
         }
         /* The old 64 bits become the less significant half (ACC_Q2, ACC_Q3). */
-        sys->cpu.ACC_Q2 = sys->cpu.ACC;
-        sys->cpu.ACC_Q3 = sys->cpu.ACC_HI;
-        sys->cpu.ACC    = w0;
-        sys->cpu.ACC_HI = w1;
+        sys->cpu->ACC_Q2 = sys->cpu->ACC;
+        sys->cpu->ACC_Q3 = sys->cpu->ACC_HI;
+        sys->cpu->ACC    = w0;
+        sys->cpu->ACC_HI = w1;
         cpu_set_acs(sys, 3);
         cpu_clear_ov(sys);
         sys->master_beats += 2;
@@ -1186,7 +1158,7 @@ static void op_luh(system_t *sys, uint8_t reg, uint32_t operand) {
     }
     /* acs == 3: 13.4 rejects ACS = 128 */
     printf("[OCP] LUH 6A with ACS = %u is a program error (13.4)\n", acs);
-    cpu_raise_trap(sys, VECT_PROGRAM_TRAP, sys->cpu.PC);
+    cpu_raise_trap(sys, VECT_PROGRAM_TRAP, sys->cpu->PC);
 }
 /* CYD (12) -- SFL.md 11.4: "Copy DR | ACS' = 64, ACC' = DR; OV' = 0".
  *
@@ -1208,8 +1180,8 @@ static void op_luh(system_t *sys, uint8_t reg, uint32_t operand) {
  * noted here rather than asserted silently. */
 static void op_cyd(system_t *sys, uint8_t reg, uint32_t operand) {
     (void)reg; (void)operand;
-    sys->cpu.ACC = sys->cpu.DR;          /* ACC' = DR, not the reverse */
-    sys->cpu.ACC_HI = sys->cpu.DR_HI;    /* all 64 bits: the descriptor's second word too */
+    sys->cpu->ACC = sys->cpu->DR;          /* ACC' = DR, not the reverse */
+    sys->cpu->ACC_HI = sys->cpu->DR_HI;    /* all 64 bits: the descriptor's second word too */
     cpu_set_acs(sys, 2);                 /* ACS' = 64 */
     cpu_clear_ov(sys);
     sys->master_beats += 2;
@@ -1261,6 +1233,7 @@ static void op_cyd(system_t *sys, uint8_t reg, uint32_t operand) {
  * (UTC) starts it at that date instead, and sys->rtc_fixed_us pins it for tests. */
 static int64_t g_rtc_offset;          /* microseconds added to the host clock (VME_RTC_START, or the operator's DT command) */
 static bool    g_rtc_inited;
+static int64_t g_rtc_start_us;        /* the guest's start time: VME_RTC_START, else the host clock at first use */
 static int64_t rtc_host_us(void)
 {
     struct timespec ts;
@@ -1271,18 +1244,33 @@ static void rtc_init_offset(const system_t *sys)
 {
     if (g_rtc_inited) return;
     g_rtc_inited = true;
+    g_rtc_start_us = rtc_host_us();
     const char *e = sys->config.clock;
     int Y, M, D, h, m, sec;
     if (e[0] && sscanf(e, "%d-%d-%d %d:%d:%d", &Y, &M, &D, &h, &m, &sec) == 6) {
         struct tm tm; memset(&tm, 0, sizeof tm);
         tm.tm_year = Y - 1900; tm.tm_mon = M - 1; tm.tm_mday = D; tm.tm_hour = h; tm.tm_min = m; tm.tm_sec = sec;
-        g_rtc_offset = ((int64_t)timegm(&tm) + 2208988800LL) * 1000000LL - rtc_host_us();
+        g_rtc_start_us = ((int64_t)timegm(&tm) + 2208988800LL) * 1000000LL;
+        g_rtc_offset = g_rtc_start_us - rtc_host_us();
     }
+}
+/* VME_RTC_BEAT_NS=n: a virtual clock.  The RTC advances n nanoseconds per master beat instead of following the host's
+ * wall clock, so a run does not depend on host speed or load.  Off by default. */
+static int64_t g_rtc_beat_ns = -1;
+static int64_t g_rtc_base_us;
+static void rtc_virtual_init(const system_t *sys)
+{
+    if (g_rtc_beat_ns >= 0) return;
+    rtc_init_offset(sys);
+    const char *e = getenv("VME_RTC_BEAT_NS");
+    g_rtc_beat_ns = (e && *e) ? strtoll(e, NULL, 10) : 0;
+    g_rtc_base_us = g_rtc_start_us;
 }
 static uint64_t rtc_now_us(const system_t *sys)
 {
     if (sys->rtc_fixed_us) return sys->rtc_fixed_us;
-    rtc_init_offset(sys);
+    rtc_virtual_init(sys);
+    if (g_rtc_beat_ns > 0) return (uint64_t)(g_rtc_base_us + (int64_t)((sys->master_beats * (uint64_t)g_rtc_beat_ns) / 1000u));
     return (uint64_t)(rtc_host_us() + g_rtc_offset);
 }
 /* The operator's DT command (and TIMEEVAL's overflow repair) write RTC X then RTC Y.  Y completes the new time:
@@ -1304,7 +1292,8 @@ static void rtc_register_write(system_t *sys, uint32_t reg, uint32_t val)
         rtc_init_offset(sys);
         const uint64_t t = ((uint64_t)g_rtc_x_written << 32) | (uint64_t)(uint32_t)(val << 1);
         g_rtc_offset = (int64_t)t - rtc_host_us();
-        (void)sys;
+        rtc_virtual_init(sys);
+        g_rtc_base_us = (int64_t)t - (int64_t)((sys->master_beats * (uint64_t)(g_rtc_beat_ns > 0 ? g_rtc_beat_ns : 0)) / 1000u);
     }
 }
 
@@ -1325,8 +1314,8 @@ static void rtc_z_poll(system_t *sys)
 static void op_rrtc(system_t *sys, uint8_t reg, uint32_t operand) {
     (void)reg; (void)operand;
     const uint64_t t = rtc_now_us(sys);
-    sys->cpu.ACC    = (uint32_t)(t >> 32);
-    sys->cpu.ACC_HI = (uint32_t)((t >> 1) & 0xFFFFFFFFu);
+    sys->cpu->ACC    = (uint32_t)(t >> 32);
+    sys->cpu->ACC_HI = (uint32_t)((t >> 1) & 0xFFFFFFFFu);
     cpu_set_acs(sys, 2);                 /* the effect is a 64-bit item */
     sys->master_beats += 2;
 }
@@ -1357,7 +1346,7 @@ static bool int_acs_ok(system_t *sys, uint8_t acs, uint8_t opcode) {
     fprintf(stderr, "[CPU] %02X with ACS = 128: 13.0/13.5 make a 128-bit "
             "accumulator a program error here and this machine does not model "
             "it -- ACC unchanged\n", opcode);
-    cpu_raise_trap(sys, VECT_PROGRAM_TRAP, sys->cpu.PC);
+    cpu_raise_trap(sys, VECT_PROGRAM_TRAP, sys->cpu->PC);
     return false;
 }
 /* SL (40) -- Order Code section 5.8 (ocp.pdf PDF page 55, sheet 5.4):
@@ -1401,18 +1390,18 @@ static void op_sl(system_t *sys, uint8_t reg, uint32_t operand) {
     uint8_t acs = cpu_get_acs(sys);
     if (acs == 0) {                     /* the invalid encoding (SFL.md 18.1) */
         fprintf(stderr, "[CPU] SL 40 with ACS = 0 is a program error (13.4)\n");
-        cpu_raise_trap(sys, VECT_PROGRAM_TRAP, sys->cpu.PC);
+        cpu_raise_trap(sys, VECT_PROGRAM_TRAP, sys->cpu->PC);
         return;
     }
     if (!int_acs_ok(sys, acs, 0x40)) return;   /* 13.0: no 128-bit accumulator */
-    uint32_t old_acc = sys->cpu.ACC;
+    uint32_t old_acc = sys->cpu->ACC;
     uint32_t v, vhi = 0;
     bool narrow = false;        /* a literal or %B: a 32-bit value to zero-extend at ACS = 2 */
-    if (sys->cpu.insn_form == ADDR_LITERAL ||
-        sys->cpu.insn_form == ADDR_UNASSIGNED) {
+    if (sys->cpu->insn_form == ADDR_LITERAL ||
+        sys->cpu->insn_form == ADDR_UNASSIGNED) {
         v = insn_lit_load(sys); narrow = true;
-    } else if (sys->cpu.insn_form == ADDR_B) {
-        v = sys->cpu.B; narrow = true;  /* `SL %B`: the B register itself */
+    } else if (sys->cpu->insn_form == ADDR_B) {
+        v = sys->cpu->B; narrow = true;  /* `SL %B`: the B register itself */
     } else {
         uint32_t phys = mmu_translate_check(sys, insn_operand_addr(sys, operand));
         if (phys == ~0u) { sys->master_beats += 2; return; }
@@ -1423,10 +1412,10 @@ static void op_sl(system_t *sys, uint8_t reg, uint32_t operand) {
      * clears ACC and places the value in ACC_HI, the LESS significant word. */
     if (narrow && acs == 2) { vhi = v; v = 0; }
     cpu_stack_put(sys, 0, old_acc);        /* the intermediate register, stacked */
-    if (acs == 2) cpu_stack_put(sys, 4, sys->cpu.ACC_HI);
-    sys->cpu.ACC    = v;
-    if (acs == 2) sys->cpu.ACC_HI = vhi; /* operand length = ACS */
-    sys->cpu.SF   += acs * 4u;           /* 5.8: SF incremented by ACS words */
+    if (acs == 2) cpu_stack_put(sys, 4, sys->cpu->ACC_HI);
+    sys->cpu->ACC    = v;
+    if (acs == 2) sys->cpu->ACC_HI = vhi; /* operand length = ACS */
+    sys->cpu->SF   += acs * 4u;           /* 5.8: SF incremented by ACS words */
     /* CC unaltered: nothing here may call cpu_set_cc. */
     cpu_clear_ov(sys);
     sys->master_beats += 2;
@@ -1492,19 +1481,19 @@ static void op_slb(system_t *sys, uint8_t reg, uint32_t operand) {
     /* The operand is read BEFORE B is stacked: for `SLB .T` the popped item's slot is the one B is about to be
      * written to (imp8004 computes a dynamic array base with `SLB lb; MYB size; SLB .T; SBB .T`, an exchange). */
     uint32_t v;
-    if (sys->cpu.insn_form == ADDR_LITERAL ||
-        sys->cpu.insn_form == ADDR_UNASSIGNED)
+    if (sys->cpu->insn_form == ADDR_LITERAL ||
+        sys->cpu->insn_form == ADDR_UNASSIGNED)
         v = insn_lit_load(sys);       /* N is 18 bits; the plain literal */
-    else if (sys->cpu.insn_form == ADDR_B)
-        v = sys->cpu.B;                 /* `SLB %B`: the B register itself */
+    else if (sys->cpu->insn_form == ADDR_B)
+        v = sys->cpu->B;                 /* `SLB %B`: the B register itself */
     else {
         uint32_t phys = mmu_translate_check(sys, insn_operand_addr(sys, operand));
         if (phys == ~0u) { sys->master_beats += 2; return; }
         v = mem_read_item(sys, insn_operand_addr(sys, operand), phys);
     }
-    cpu_stack_put(sys, 0, sys->cpu.B);  /* TOS' = B, before B is replaced */
-    sys->cpu.B = v;
-    sys->cpu.SF += 4;                    /* 7.2: "SF to be incremented by 1 word" */
+    cpu_stack_put(sys, 0, sys->cpu->B);  /* TOS' = B, before B is replaced */
+    sys->cpu->B = v;
+    sys->cpu->SF += 4;                    /* 7.2: "SF to be incremented by 1 word" */
     /* CC unaltered: 7.2 says so.  The call this replaces was labelled
      * "OV' = 0", which misdescribed it -- update_psr_flags is cpu_set_cc
      * and clears no overflow.  The overflow half of 7.2 stays a note. */
@@ -1547,11 +1536,11 @@ static void op_slb(system_t *sys, uint8_t reg, uint32_t operand) {
  * T/DT/IT/MIT operand forms valid, and this handler does not accept them. */
 static void op_sld(system_t *sys, uint8_t reg, uint32_t operand) {
     (void)reg;
-    uint32_t old_dr = sys->cpu.DR;      /* the intermediate register */
-    uint32_t old_dr_hi = sys->cpu.DR_HI;
+    uint32_t old_dr = sys->cpu->DR;      /* the intermediate register */
+    uint32_t old_dr_hi = sys->cpu->DR_HI;
     uint32_t v, vhi;
-    if (sys->cpu.insn_form == ADDR_LITERAL ||
-        sys->cpu.insn_form == ADDR_UNASSIGNED) {
+    if (sys->cpu->insn_form == ADDR_LITERAL ||
+        sys->cpu->insn_form == ADDR_UNASSIGNED) {
         v = insn_lit_load(sys);        /* N is 18 bits; the high word is 0 */
         vhi = 0;
     } else {
@@ -1562,10 +1551,10 @@ static void op_sld(system_t *sys, uint8_t reg, uint32_t operand) {
     }
     cpu_stack_put(sys, 0, old_dr);       /* stacked AFTER the load, per 8.3 */
     cpu_stack_put(sys, 4, old_dr_hi);
-    sys->cpu.DR     = v;
-    sys->cpu.DR_HI  = vhi;
-    cpu_set_cc(sys, desc_type_of(sys->cpu.DR));   /* type of descriptor */
-    sys->cpu.SF    += 8;                /* a 64-bit item stacks two words */
+    sys->cpu->DR     = v;
+    sys->cpu->DR_HI  = vhi;
+    cpu_set_cc(sys, desc_type_of(sys->cpu->DR));   /* type of descriptor */
+    sys->cpu->SF    += 8;                /* a 64-bit item stacks two words */
     sys->master_beats += 2;
 }
 /* SLSS (42) -- SFL.md 11.4: "SLSS | 42 | P | 5.9 | Stack, set ACS 32 & load |
@@ -1573,8 +1562,8 @@ static void op_sld(system_t *sys, uint8_t reg, uint32_t operand) {
  *
  * Three effects, and the handler had one of them plus noise:
  *
- *     { (void)reg; sys->cpu.TOS = sys->cpu.ACC;
- *       sys->cpu.ACC = operand;
+ *     { (void)reg; sys->cpu->TOS = sys->cpu->ACC;
+ *       sys->cpu->ACC = operand;
  *       cpu_set_acs(sys, 32 == 32 ? 1 : (32 == 64 ? 2 : 3));   <- always 1
  *       ... }
  *
@@ -1642,23 +1631,23 @@ static void op_slss(system_t *sys, uint8_t reg, uint32_t operand) {
      * the operand's slot is the very slot ACC is about to be written to; stacking first made the load read ACC
      * back and lost the old item (the exchange idiom `SLSS .T` = ACC <-> TOS). */
     uint32_t v;
-    if (sys->cpu.insn_form == ADDR_LITERAL ||
-        sys->cpu.insn_form == ADDR_UNASSIGNED)
+    if (sys->cpu->insn_form == ADDR_LITERAL ||
+        sys->cpu->insn_form == ADDR_UNASSIGNED)
         v = insn_lit_load(sys);       /* k"=0: N is the value, 18 bits wide */
-    else if (sys->cpu.insn_form == ADDR_B)
-        v = sys->cpu.B;                 /* `SLSS %B`: the B register itself */
+    else if (sys->cpu->insn_form == ADDR_B)
+        v = sys->cpu->B;                 /* `SLSS %B`: the B register itself */
     else {
         uint32_t phys = mmu_translate_check(sys, insn_operand_addr(sys, operand));
         if (phys == ~0u) { sys->master_beats += 2; return; }
         v = mem_read_item(sys, insn_operand_addr(sys, operand), phys);   /* an 8/16-bit item through a descriptor is zero-extended */
     }
-    cpu_stack_put(sys, 0, sys->cpu.ACC);   /* TOS' = ACC, before ACC is replaced */
-    if (old_acs >= 2) cpu_stack_put(sys, 4, sys->cpu.ACC_HI);
-    if (old_acs == 3) { cpu_stack_put(sys, 8, sys->cpu.ACC_Q2); cpu_stack_put(sys, 12, sys->cpu.ACC_Q3); }
+    cpu_stack_put(sys, 0, sys->cpu->ACC);   /* TOS' = ACC, before ACC is replaced */
+    if (old_acs >= 2) cpu_stack_put(sys, 4, sys->cpu->ACC_HI);
+    if (old_acs == 3) { cpu_stack_put(sys, 8, sys->cpu->ACC_Q2); cpu_stack_put(sys, 12, sys->cpu->ACC_Q3); }
     cpu_set_acs(sys, 1);                /* ACS' = 32 */
-    sys->cpu.ACC_HI = 0;                /* a 32-bit load leaves no upper half */
-    sys->cpu.ACC = v;
-    sys->cpu.SF += (old_acs == 3 ? 16u : old_acs * 4u);   /* 5.9: SF incremented by the OLD ACS words */
+    sys->cpu->ACC_HI = 0;                /* a 32-bit load leaves no upper half */
+    sys->cpu->ACC = v;
+    sys->cpu->SF += (old_acs == 3 ? 16u : old_acs * 4u);   /* 5.9: SF incremented by the OLD ACS words */
     /* CC unaltered: 5.9 says so, and update_psr_flags is cpu_set_cc. */
     cpu_clear_ov(sys);
     sys->master_beats += 2;
@@ -1744,8 +1733,8 @@ static void op_slsd(system_t *sys, uint8_t reg, uint32_t operand) {
     /* ACC is the MORE significant word; zero-extending a literal clears it and places
      * the value in ACC_HI, the LESS significant word -- the mirror image of op_lsd's
      * same literal form. */
-    if (sys->cpu.insn_form == ADDR_LITERAL ||
-        sys->cpu.insn_form == ADDR_UNASSIGNED)
+    if (sys->cpu->insn_form == ADDR_LITERAL ||
+        sys->cpu->insn_form == ADDR_UNASSIGNED)
         n_hi = insn_lit_load(sys);   /* N is 18 bits; zero-extends */
     else {
         uint32_t phys = mmu_translate_check(sys, insn_operand_addr(sys, operand));
@@ -1753,61 +1742,25 @@ static void op_slsd(system_t *sys, uint8_t reg, uint32_t operand) {
         n_acc = mem_read32_phys(sys, phys);
         n_hi  = mem_read32_phys(sys, pnext(sys, phys));
     }
-    cpu_stack_put(sys, 0, sys->cpu.ACC);   /* TOS' = ACC, before ACC is replaced */
-    if (old_acs >= 2) cpu_stack_put(sys, 4, sys->cpu.ACC_HI);
-    if (old_acs == 3) { cpu_stack_put(sys, 8, sys->cpu.ACC_Q2); cpu_stack_put(sys, 12, sys->cpu.ACC_Q3); }
+    cpu_stack_put(sys, 0, sys->cpu->ACC);   /* TOS' = ACC, before ACC is replaced */
+    if (old_acs >= 2) cpu_stack_put(sys, 4, sys->cpu->ACC_HI);
+    if (old_acs == 3) { cpu_stack_put(sys, 8, sys->cpu->ACC_Q2); cpu_stack_put(sys, 12, sys->cpu->ACC_Q3); }
     cpu_set_acs(sys, 2);                /* ACS' = 64 */
-    sys->cpu.ACC    = n_acc;
-    sys->cpu.ACC_HI = n_hi;
-    sys->cpu.SF += (old_acs == 3 ? 16u : old_acs * 4u);   /* 5.9: SF incremented by the OLD ACS words */
+    sys->cpu->ACC    = n_acc;
+    sys->cpu->ACC_HI = n_hi;
+    sys->cpu->SF += (old_acs == 3 ? 16u : old_acs * 4u);   /* 5.9: SF incremented by the OLD ACS words */
     /* CC unaltered: 5.9 says so, and update_psr_flags is cpu_set_cc. */
     cpu_clear_ov(sys);
     sys->master_beats += 2;
 }
-/* SLSQ (46) -- SFL.md 11.4: "SLSQ | 46 | P | 5.9 | Stack, set ACS 128 & load |
- * TOS' = ACC, ACS' = 128, ACC' = OP,..,..".
- *
- * NOT IMPLEMENTED, and deliberately refused rather than approximated.
- *
- * 128 bits is four accumulator words.  This machine models 32 and 64 -- ACC and
- * ACC_HI (src/include/vme.h) -- and nothing in the tree produces or consumes a
- * third or fourth, so there is no correct thing to write into ACC' and no
- * correct value for `TOS',...`, which is the wide link tied to that same width.
- *
- * The old handler was
- *
- *     { TOS = ACC; ACC = operand; cpu_set_acs(sys, 128 == 32 ? 1 : (128 == 64 ? 2 : 3)); ... }
- *
- * and that constant folds to **3** -- SFL.md 915: "ACS = 0 Invalid, 1 32 bits,
- * 2 64 bits, 3 128 bits".  So it installed a 128-bit accumulator and then loaded
- * 32 bits of it, leaving ACC_HI stale, and then reported nothing.  That is
- * precisely the half-perform this project decided against (see op_stuh and
- * op_mpsr), and it is the worst failure mode available: the machine's own
- * width field now claims four words, so every later store and load believes the
- * accumulator is twice as wide as the data in it.
- *
- * So it matches op_lsq, which is this instruction without the link and had
- * already been given exactly this treatment: report, raise a program trap, and
- * leave ACC and ACS UNCHANGED.  Note in particular that ACS is not set on the
- * way out -- setting it and then reporting would still leave the machine in the
- * unmodelled state it is being called out for.
- *
- * The oracle uses SLSQ (imp8004.imp, the *SLSQ_RP / *SLSQ_MARKER expansions in
- * the scan loop), so this is reachable rather than theoretical; the refusal is
- * a refusal, which is the correct outcome for a construct this machine cannot
- * represent.
- *
- * To implement it, `system_t` needs two more accumulator words and every
- * arithmetic handler needs to know whether it is looking at 32, 64 or 128 bits
- * -- the 18-bit N truncation that makes the 128-bit forms awkward is a separate
- * matter and is not the blocker here. */
+/* SLSQ (46) -- Order Code 5.9: "TOS' = ACC, ACS' = 128, ACC' = OP,..,..".  The 128-bit accumulator is ACC, ACC_HI, ACC_Q2, ACC_Q3. */
 static void op_slsq(system_t *sys, uint8_t reg, uint32_t operand) {
     (void)reg;
     /* SLSQ (5.9): TOS' = ACC (the OLD width: 1, 2 or 4 words), ACS' = 128, ACC' = the 128-bit operand.  The operand is
      * read BEFORE ACC is stacked (for `SLSQ .T` its slots are the ones ACC is about to be written to). */
     uint8_t old_acs = cpu_get_acs(sys);
     uint32_t w[4] = {0, 0, 0, 0};
-    if (sys->cpu.insn_form == ADDR_LITERAL || sys->cpu.insn_form == ADDR_UNASSIGNED) {
+    if (sys->cpu->insn_form == ADDR_LITERAL || sys->cpu->insn_form == ADDR_UNASSIGNED) {
         w[3] = insn_lit_load(sys);                   /* a literal is right-justified */
     } else {
         uint32_t addr = insn_operand_addr(sys, operand);
@@ -1817,11 +1770,11 @@ static void op_slsq(system_t *sys, uint8_t reg, uint32_t operand) {
             w[i] = mem_read32_phys(sys, phys);
         }
     }
-    cpu_stack_put(sys, 0, sys->cpu.ACC);
-    if (old_acs >= 2) cpu_stack_put(sys, 4, sys->cpu.ACC_HI);
-    if (old_acs == 3) { cpu_stack_put(sys, 8, sys->cpu.ACC_Q2); cpu_stack_put(sys, 12, sys->cpu.ACC_Q3); }
-    sys->cpu.SF += (old_acs == 3 ? 4u : old_acs) * 4u;
-    sys->cpu.ACC = w[0]; sys->cpu.ACC_HI = w[1]; sys->cpu.ACC_Q2 = w[2]; sys->cpu.ACC_Q3 = w[3];
+    cpu_stack_put(sys, 0, sys->cpu->ACC);
+    if (old_acs >= 2) cpu_stack_put(sys, 4, sys->cpu->ACC_HI);
+    if (old_acs == 3) { cpu_stack_put(sys, 8, sys->cpu->ACC_Q2); cpu_stack_put(sys, 12, sys->cpu->ACC_Q3); }
+    sys->cpu->SF += (old_acs == 3 ? 4u : old_acs) * 4u;
+    sys->cpu->ACC = w[0]; sys->cpu->ACC_HI = w[1]; sys->cpu->ACC_Q2 = w[2]; sys->cpu->ACC_Q3 = w[3];
     cpu_set_acs(sys, 3);
     cpu_clear_ov(sys);
     sys->master_beats += 2;
@@ -1870,9 +1823,9 @@ static void op_ld(system_t *sys, uint8_t reg, uint32_t operand) {
     if (phys == ~0u) { sys->master_beats += 2; return; }
     /* A descriptor is two words, first word low: DR = bits 0-31, DR_HI = bits
      * 32-63 (fig 37 puts the Type word at the lower address). */
-    sys->cpu.DR    = mem_read32_phys(sys, phys);
-    sys->cpu.DR_HI = mem_read32_phys(sys, pnext(sys, phys));
-    cpu_set_cc(sys, desc_type_of(sys->cpu.DR));   /* CC' = (DR)' type */
+    sys->cpu->DR    = mem_read32_phys(sys, phys);
+    sys->cpu->DR_HI = mem_read32_phys(sys, pnext(sys, phys));
+    cpu_set_cc(sys, desc_type_of(sys->cpu->DR));   /* CC' = (DR)' type */
     sys->master_beats += 2;
 }
 /* LDRL (70) -- Order Code sheet 8.2 (PDF page 87-88) and fig 38 (page 88):
@@ -1916,10 +1869,10 @@ static void op_ldrl(system_t *sys, uint8_t reg, uint32_t operand) {
     uint32_t self_addr = insn_operand_addr(sys, operand);
     uint32_t phys = mmu_translate_check(sys, self_addr);
     if (phys == ~0u) { sys->master_beats += 2; return; }
-    sys->cpu.DR    = mem_read32_phys(sys, phys);
-    sys->cpu.DR_HI = mem_read32_phys(sys, pnext(sys, phys))
+    sys->cpu->DR    = mem_read32_phys(sys, phys);
+    sys->cpu->DR_HI = mem_read32_phys(sys, pnext(sys, phys))
                    + self_addr;        /* address field augmented by it */
-    cpu_set_cc(sys, desc_type_of(sys->cpu.DR));   /* CC' = (DR)' type */
+    cpu_set_cc(sys, desc_type_of(sys->cpu->DR));   /* CC' = (DR)' type */
     sys->master_beats += 2;
 }
 /* LDA (72) -- Order Code section 8.5 (ocp.pdf PDF page 90):
@@ -1954,19 +1907,19 @@ static void op_ldrl(system_t *sys, uint8_t reg, uint32_t operand) {
  * "Unaltered" is stated, and update_psr_flags() would alter it. */
 static void op_lda(system_t *sys, uint8_t reg, uint32_t operand) {
     (void)reg;
-    if (sys->cpu.insn_form == ADDR_LITERAL || sys->cpu.insn_form == ADDR_UNASSIGNED) {
-        sys->cpu.DR_HI = insn_lit_load(sys);     /* a literal is the value (sign-extended like every load), not an address */
+    if (sys->cpu->insn_form == ADDR_LITERAL || sys->cpu->insn_form == ADDR_UNASSIGNED) {
+        sys->cpu->DR_HI = insn_lit_load(sys);     /* a literal is the value (sign-extended like every load), not an address */
         sys->master_beats += 2;
         return;
     }
-    if (sys->cpu.insn_form == ADDR_B) {          /* `LDA %B`: the operand is the B register itself */
-        sys->cpu.DR_HI = sys->cpu.B;
+    if (sys->cpu->insn_form == ADDR_B) {          /* `LDA %B`: the operand is the B register itself */
+        sys->cpu->DR_HI = sys->cpu->B;
         sys->master_beats += 2;
         return;
     }
     uint32_t phys = mmu_translate_check(sys, insn_operand_addr(sys, operand));
     if (phys == ~0u) { sys->master_beats += 2; return; }
-    sys->cpu.DR_HI = mem_read32_phys(sys, phys);  /* low 32 bits */
+    sys->cpu->DR_HI = mem_read32_phys(sys, phys);  /* low 32 bits */
     sys->master_beats += 2;
 }
 
@@ -1999,19 +1952,19 @@ static void op_lda(system_t *sys, uint8_t reg, uint32_t operand) {
 
 static void op_ldtb(system_t *sys, uint8_t reg, uint32_t operand) {
     (void)reg;
-    if (sys->cpu.insn_form == ADDR_LITERAL || sys->cpu.insn_form == ADDR_UNASSIGNED) {
-        sys->cpu.DR = insn_n_unsigned(sys);      /* a literal is the value, not an address */
+    if (sys->cpu->insn_form == ADDR_LITERAL || sys->cpu->insn_form == ADDR_UNASSIGNED) {
+        sys->cpu->DR = insn_n_unsigned(sys);      /* a literal is the value, not an address */
         sys->master_beats += 2;
         return;
     }
-    if (sys->cpu.insn_form == ADDR_B) {          /* `LDTB %B`: the operand is the B register itself, as for LDA */
-        sys->cpu.DR = sys->cpu.B;
+    if (sys->cpu->insn_form == ADDR_B) {          /* `LDTB %B`: the operand is the B register itself, as for LDA */
+        sys->cpu->DR = sys->cpu->B;
         sys->master_beats += 2;
         return;
     }
     uint32_t phys = mmu_translate_check(sys, insn_operand_addr(sys, operand));
     if (phys == ~0u) { sys->master_beats += 2; return; }
-    sys->cpu.DR = mem_read32_phys(sys, phys);     /* m.s 32 bits */
+    sys->cpu->DR = mem_read32_phys(sys, phys);     /* m.s 32 bits */
     sys->master_beats += 2;
 }
 /* LDB (76) -- Order Code section 8.7 (ocp.pdf PDF page 92):
@@ -2054,7 +2007,7 @@ static void op_ldb(system_t *sys, uint8_t reg, uint32_t operand) {
      * descriptor X'18000000'|B.  This put the operand's low 24 bits at DR bits 8-31 counted from
      * the right, which wiped the type byte and shifted the bound up a byte.  CC untouched --
      * the manual says "Unaltered". */
-    sys->cpu.DR = (sys->cpu.DR & 0xFF000000u) | (val & 0x00FFFFFFu);
+    sys->cpu->DR = (sys->cpu->DR & 0xFF000000u) | (val & 0x00FFFFFFu);
     sys->master_beats += 2;
 }
 /* STD (58) -- Order Code section 8.4 (ocp.pdf PDF page 90):
@@ -2089,16 +2042,16 @@ static void op_ldb(system_t *sys, uint8_t reg, uint32_t operand) {
  * need its own figure; it is deliberately not routed through here. */
 static void op_std(system_t *sys, uint8_t reg, uint32_t operand) {
     (void)reg;
-    if (sys->cpu.is_operand_valid) {
-        uint64_t val = (((uint64_t)sys->cpu.DR << 32) | (uint64_t)sys->cpu.DR_HI);
-        cpu_image_store_write(sys, sys->cpu.is_operand_loc, val);
+    if (sys->cpu->is_operand_valid) {
+        uint64_t val = (((uint64_t)sys->cpu->DR << 32) | (uint64_t)sys->cpu->DR_HI);
+        cpu_image_store_write(sys, sys->cpu->is_operand_loc, val);
         sys->master_beats += 2;
         return;
     }
     uint32_t phys = mmu_translate_write(sys, insn_operand_addr(sys, operand));
     if (phys != ~0u) {
-        mem_write32_xlated(sys, phys,     sys->cpu.DR);
-        store_second(sys, phys, sys->cpu.DR_HI);
+        mem_write32_xlated(sys, phys,     sys->cpu->DR);
+        store_second(sys, phys, sys->cpu->DR_HI);
     }
     store_advance_frame_if_top_of_stack(sys, 2);   /* ceil(64 / 32) */
     sys->master_beats += 2;
@@ -2126,21 +2079,21 @@ static void op_stb(system_t *sys, uint8_t reg, uint32_t operand) {
      * descriptor register itself (gutils/bench.imp:310, gutils/calc.imp:351).  With
      * this missing, all 64 fell through to the memory path with insn_addr =
      * CPU_VA_INVALID and silently did nothing. */
-    if (sys->cpu.is_operand_valid) {
-        cpu_image_store_write(sys, sys->cpu.is_operand_loc, sys->cpu.B);
+    if (sys->cpu->is_operand_valid) {
+        cpu_image_store_write(sys, sys->cpu->is_operand_loc, sys->cpu->B);
         sys->master_beats += 2;
         return;
     }
     uint32_t phys = mmu_translate_write(sys, insn_operand_addr(sys, operand));
-    if (phys != ~0u && sys->cpu.insn_item >= ITEM_BIT) {
-        mem_write_bit(sys, insn_operand_addr(sys, operand), sys->cpu.B);
-    } else if (phys != ~0u && (sys->cpu.insn_item == 1u || sys->cpu.insn_item == 2u)) {
+    if (phys != ~0u && sys->cpu->insn_item >= ITEM_BIT) {
+        mem_write_bit(sys, insn_operand_addr(sys, operand), sys->cpu->B);
+    } else if (phys != ~0u && (sys->cpu->insn_item == 1u || sys->cpu->insn_item == 2u)) {
         /* A byte or halfword item reached through a descriptor takes the low-order bits of B, as for ST: the
          * subsystem's `STB (DR+0)` writes a string's length byte. */
-        const uint32_t va = insn_operand_addr(sys, operand), n = sys->cpu.insn_item;
+        const uint32_t va = insn_operand_addr(sys, operand), n = sys->cpu->insn_item;
         for (uint32_t i = 0; i < n; i++)
-            mem_write8_acr(sys, va + i, (uint8_t)(sys->cpu.B >> (8u * (n - 1u - i))), cpu_get_acr(sys));
-    } else if (phys != ~0u) mem_write32_xlated(sys, phys, sys->cpu.B);
+            mem_write8_acr(sys, va + i, (uint8_t)(sys->cpu->B >> (8u * (n - 1u - i))), cpu_get_acr(sys));
+    } else if (phys != ~0u) mem_write32_xlated(sys, phys, sys->cpu->B);
     store_advance_frame_if_top_of_stack(sys, 1);
     sys->master_beats += 2;
 }
@@ -2186,7 +2139,7 @@ static void op_stct(system_t *sys, uint8_t reg, uint32_t operand) {
     (void)reg; if (cpu_store_to_literal(sys, 0x36)) { sys->master_beats += 2; return; }
     uint32_t phys = mmu_translate_write(sys, insn_operand_addr(sys, operand));
     if (phys != ~0u)
-        mem_write32_xlated(sys, phys, sys->cpu.CTB & ~3u);
+        mem_write32_xlated(sys, phys, sys->cpu->CTB & ~3u);
     store_advance_frame_if_top_of_stack(sys, 1);
     sys->master_beats += 2;
 }
@@ -2241,7 +2194,7 @@ static void op_stct(system_t *sys, uint8_t reg, uint32_t operand) {
  * displacement with `& X'3FFFF'` (chop22bs.imp ENTER does both).  The earlier layout put SSN in the
  * low bits, reading "bits 0-13" from the wrong end. */
 static inline uint32_t cpu_stack_descriptor(system_t *sys, uint32_t reg) {
-    return ((sys->cpu.SSN & CPU_SSN_FIELD_MASK) << 18) | (reg & 0x3FFFFu);
+    return ((sys->cpu->SSN & CPU_SSN_FIELD_MASK) << 18) | (reg & 0x3FFFFu);
 }
 
 /* A SECOND, DIFFERENT descriptor -- and the reason the first one kept being
@@ -2291,7 +2244,7 @@ static void op_stln(system_t *sys, uint8_t reg, uint32_t operand) {
     (void)reg; if (cpu_store_to_literal(sys, 0x5C)) { sys->master_beats += 2; return; }
     uint32_t phys = mmu_translate_write(sys, insn_operand_addr(sys, operand));
     if (phys != ~0u)
-        mem_write32_xlated(sys, phys, cpu_stack_descriptor(sys, sys->cpu.LNB));
+        mem_write32_xlated(sys, phys, cpu_stack_descriptor(sys, sys->cpu->LNB));
     store_advance_frame_if_top_of_stack(sys, 1);
     sys->master_beats += 2;
 }
@@ -2317,9 +2270,9 @@ static void op_stsf(system_t *sys, uint8_t reg, uint32_t operand) {
      * cpu_stack_frame_descriptor builds -- STSF's own, distinct from STLN's
      * (fig 18).  CC is unaltered, per the same section, and nothing here
      * touches it. */
-    uint32_t sf_at_entry = sys->cpu.SF;
-    if (sys->cpu.insn_form == ADDR_B) {          /* `STSF %B`: the operand is the B register itself, as for ST */
-        sys->cpu.B = cpu_stack_frame_descriptor(sys, sf_at_entry);
+    uint32_t sf_at_entry = sys->cpu->SF;
+    if (sys->cpu->insn_form == ADDR_B) {          /* `STSF %B`: the operand is the B register itself, as for ST */
+        sys->cpu->B = cpu_stack_frame_descriptor(sys, sf_at_entry);
         sys->master_beats += 2;
         return;
     }
@@ -2359,7 +2312,7 @@ static void op_stxn(system_t *sys, uint8_t reg, uint32_t operand) {
     uint32_t phys = mmu_translate_write(sys, insn_operand_addr(sys, operand));
     /* Concatenating two zero bits on the right == shifting the word address up
      * two places to make a byte address. */
-    if (phys != ~0u) mem_write32_xlated(sys, phys, sys->cpu.XNB);   /* already a byte address */
+    if (phys != ~0u) mem_write32_xlated(sys, phys, sys->cpu->XNB);   /* already a byte address */
     store_advance_frame_if_top_of_stack(sys, 1);
     sys->master_beats += 2;
 }
@@ -2416,7 +2369,7 @@ static void op_stuh(system_t *sys, uint8_t reg, uint32_t operand) {
     if (acs == 1) {
         printf("[OCP] STUH 4A with ACS = 1: a 32-bit accumulator has no upper "
                "half -- nothing written\n");
-        cpu_raise_trap(sys, VECT_PROGRAM_TRAP, sys->cpu.PC);
+        cpu_raise_trap(sys, VECT_PROGRAM_TRAP, sys->cpu->PC);
         return;
     }
     if (acs == 3) {
@@ -2428,11 +2381,11 @@ static void op_stuh(system_t *sys, uint8_t reg, uint32_t operand) {
         uint32_t p0 = mmu_translate_write(sys, base);
         uint32_t p1 = (p0 == ~0u) ? ~0u : mmu_translate_write(sys, base + 4u);
         if (p0 != ~0u && p1 != ~0u) {
-            mem_write32_xlated(sys, p0, sys->cpu.ACC);
-            mem_write32_xlated(sys, p1, sys->cpu.ACC_HI);
+            mem_write32_xlated(sys, p0, sys->cpu->ACC);
+            mem_write32_xlated(sys, p1, sys->cpu->ACC_HI);
         }
-        sys->cpu.ACC    = sys->cpu.ACC_Q2;
-        sys->cpu.ACC_HI = sys->cpu.ACC_Q3;
+        sys->cpu->ACC    = sys->cpu->ACC_Q2;
+        sys->cpu->ACC_HI = sys->cpu->ACC_Q3;
         cpu_set_acs(sys, 2);             /* "ACS' = half ACS": 128 -> 64 */
         store_advance_frame_if_top_of_stack(sys, 2);
         sys->master_beats += 2;
@@ -2441,21 +2394,21 @@ static void op_stuh(system_t *sys, uint8_t reg, uint32_t operand) {
     if (cpu_store_to_literal(sys, 0x4A)) { sys->master_beats += 2; return; }
     /* `STUH %B`: the operand is the B register itself (imp8004 uses it to park the upper half of a descriptor
      * while the lower half is worked on; LUH %B puts it back).  Same as ST %B. */
-    if (sys->cpu.insn_form == ADDR_B) {
-        sys->cpu.B = sys->cpu.ACC;
-        sys->cpu.ACC = sys->cpu.ACC_HI;
-        sys->cpu.ACC_HI = 0;
+    if (sys->cpu->insn_form == ADDR_B) {
+        sys->cpu->B = sys->cpu->ACC;
+        sys->cpu->ACC = sys->cpu->ACC_HI;
+        sys->cpu->ACC_HI = 0;
         cpu_set_acs(sys, 1);
         sys->master_beats += 2;
         return;
     }
     uint32_t phys = mmu_translate_write(sys, insn_operand_addr(sys, operand));
     /* ACC is the MORE significant word: that is the half STUH stores. */
-    if (phys != ~0u) mem_write32_xlated(sys, phys, sys->cpu.ACC);
+    if (phys != ~0u) mem_write32_xlated(sys, phys, sys->cpu->ACC);
     /* ACS' = half ACS, and the 32-bit register that survives is the LESS significant
      * word -- the same move op_cbin's shortening makes when ACS drops from 64 to 32. */
-    sys->cpu.ACC = sys->cpu.ACC_HI;
-    sys->cpu.ACC_HI = 0;                 /* a 32-bit accumulator carries no upper half (ST at ACS = 1 checks it) */
+    sys->cpu->ACC = sys->cpu->ACC_HI;
+    sys->cpu->ACC_HI = 0;                 /* a 32-bit accumulator carries no upper half (ST at ACS = 1 checks it) */
     cpu_set_acs(sys, 1);                 /* "ACS' = half ACS": 64 -> 32 */
     store_advance_frame_if_top_of_stack(sys, 1);
     sys->master_beats += 2;
@@ -2489,8 +2442,8 @@ static void op_st(system_t *sys, uint8_t reg, uint32_t operand) {
     (void)reg;
     uint8_t acs = cpu_get_acs(sys);
     if (cpu_store_to_literal(sys, 0x48)) { sys->master_beats += 2; return; }
-    if (sys->cpu.insn_form == ADDR_B) {          /* `ST %B`: the operand is the B register itself */
-        sys->cpu.B = sys->cpu.ACC;
+    if (sys->cpu->insn_form == ADDR_B) {          /* `ST %B`: the operand is the B register itself */
+        sys->cpu->B = sys->cpu->ACC;
         sys->master_beats += 2;
         return;
     }
@@ -2503,11 +2456,11 @@ static void op_st(system_t *sys, uint8_t reg, uint32_t operand) {
      * read -- settable by a program, which is the last thing SUPK 94 is waiting for.
      * cpu_image_store_write() applies 3.5.1's access column and 3.4's privilege rule
      * and raises the program error itself, so this does not re-check them. */
-    if (sys->cpu.is_operand_valid) {
+    if (sys->cpu->is_operand_valid) {
         uint64_t val = (acs == 2)
-            ? (((uint64_t)sys->cpu.ACC << 32) | (uint64_t)sys->cpu.ACC_HI)
-            : (uint64_t)sys->cpu.ACC;
-        cpu_image_store_write(sys, sys->cpu.is_operand_loc, val);
+            ? (((uint64_t)sys->cpu->ACC << 32) | (uint64_t)sys->cpu->ACC_HI)
+            : (uint64_t)sys->cpu->ACC;
+        cpu_image_store_write(sys, sys->cpu->is_operand_loc, val);
         sys->master_beats += 2;
         return;
     }
@@ -2525,7 +2478,7 @@ static void op_st(system_t *sys, uint8_t reg, uint32_t operand) {
      *
      * PARTIAL, and deliberately flagged rather than completed by guessing.  SF
      * now advances, but the STORE ADDRESS for this form is still the TOS
-     * register (cpu_decode_operand: `case 0: *out_addr = sys->cpu.TOS; return
+     * register (cpu_decode_operand: `case 0: *out_addr = sys->cpu->TOS; return
      * ADDR_TOS;`), and op_prcl sets `TOS = SF` exactly once before advancing SF
      * itself.  So two successive `ST TOS` still write to the SAME word: the
      * frame pointer moves and the store does not follow it.
@@ -2546,52 +2499,52 @@ static void op_st(system_t *sys, uint8_t reg, uint32_t operand) {
      * STD is 64 bits and would need +2, and STB is a byte; neither is written
      * through this path yet. */
     if (acs == 3) {                       /* 128 bits: four words, most significant first */
-        const uint32_t v[4] = { sys->cpu.ACC, sys->cpu.ACC_HI, sys->cpu.ACC_Q2, sys->cpu.ACC_Q3 };
+        const uint32_t v[4] = { sys->cpu->ACC, sys->cpu->ACC_HI, sys->cpu->ACC_Q2, sys->cpu->ACC_Q3 };
         uint32_t p[4] = { phys };
         for (uint32_t i = 1; i < 4; i++)
             if ((p[i] = pword(sys, phys, i, MEM_ACCESS_WRITE)) == ~0u) { sys->master_beats += 2; return; }
         for (uint32_t i = 0; i < 4; i++) mem_write32_xlated(sys, p[i], v[i]);
-    } else if (sys->cpu.insn_item >= ITEM_BIT && acs <= 2) {
-        mem_write_bit(sys, insn_operand_addr(sys, operand), acs == 2 ? sys->cpu.ACC_HI : sys->cpu.ACC);
-    } else if (acs == 2 && sys->cpu.insn_item != 0u && (sys->cpu.DR >> 30) == 1u &&
-               (sys->cpu.DR & 0x00FFFFFFu) == 8u) {
+    } else if (sys->cpu->insn_item >= ITEM_BIT && acs <= 2) {
+        mem_write_bit(sys, insn_operand_addr(sys, operand), acs == 2 ? sys->cpu->ACC_HI : sys->cpu->ACC);
+    } else if (acs == 2 && sys->cpu->insn_item != 0u && (sys->cpu->DR >> 30) == 1u &&
+               (sys->cpu->DR & 0x00FFFFFFu) == 8u) {
         /* An 8-byte string receives all of ACC at any byte address: imp8004's TOAR8 stores a real constant through
          * X'58000008' (the size code says bytes, which is not the length). */
-        const uint32_t va = insn_operand_addr(sys, operand), n = sys->cpu.DR & 0x00FFFFFFu;
-        const uint64_t v = (uint64_t)sys->cpu.ACC << 32 | sys->cpu.ACC_HI;
+        const uint32_t va = insn_operand_addr(sys, operand), n = sys->cpu->DR & 0x00FFFFFFu;
+        const uint64_t v = (uint64_t)sys->cpu->ACC << 32 | sys->cpu->ACC_HI;
         for (uint32_t i = 0; i < n; i++)
             mem_write8_acr(sys, va + i, (uint8_t)(v >> (8u * (n - 1u - i))), cpu_get_acr(sys));
-    } else if (acs == 2 && (sys->cpu.insn_item == 1u || sys->cpu.insn_item == 2u)) {
+    } else if (acs == 2 && (sys->cpu->insn_item == 1u || sys->cpu->insn_item == 2u)) {
         /* A byte/halfword item reached through a descriptor (`ST (DR)`) at ACS = 64 stores the LOW-ORDER bits of the
          * accumulator (its least significant word is ACC_HI), not the whole pair: imp8004's truncating string assignment
          * (`IRSB (DR); ST (DR)` on the length byte) writes 8, and the 64-bit store was zeroing W8 and its length. */
-        const uint32_t va = insn_operand_addr(sys, operand), n = sys->cpu.insn_item;
+        const uint32_t va = insn_operand_addr(sys, operand), n = sys->cpu->insn_item;
         for (uint32_t i = 0; i < n; i++)
-            mem_write8_acr(sys, va + i, (uint8_t)(sys->cpu.ACC_HI >> (8u * (n - 1u - i))), cpu_get_acr(sys));
+            mem_write8_acr(sys, va + i, (uint8_t)(sys->cpu->ACC_HI >> (8u * (n - 1u - i))), cpu_get_acr(sys));
     } else if (acs == 2) {
-        mem_write32_xlated(sys, phys, sys->cpu.ACC);
-        store_second(sys, phys, sys->cpu.ACC_HI);
+        mem_write32_xlated(sys, phys, sys->cpu->ACC);
+        store_second(sys, phys, sys->cpu->ACC_HI);
     } else {
         /* ACS = 1: the destination is narrower than the accumulator only if the
          * accumulator still holds high bits, and then the truncated bits being
          * non-zero is the condition the manual names. */
-        if (sys->cpu.ACC_HI != 0) {
+        if (sys->cpu->ACC_HI != 0) {
             fprintf(stderr, "[CPU] ST 48 at 0x%08X: the accumulator is wider "
                     "than the destination and the truncated bits are non-zero "
                     "(high half 0x%08X) -- interrupt, ACC unaltered\n",
-                    insn_operand_addr(sys, operand), sys->cpu.ACC_HI);
-            cpu_raise_trap(sys, VECT_PROGRAM_TRAP, sys->cpu.PC);
+                    insn_operand_addr(sys, operand), sys->cpu->ACC_HI);
+            cpu_raise_trap(sys, VECT_PROGRAM_TRAP, sys->cpu->PC);
             return;
         }
-        const uint32_t dr_bound = sys->cpu.DR & 0x00FFFFFFu;
-        if (sys->cpu.insn_item != 0u && (sys->cpu.DR >> 30) == 1u && dr_bound >= 1u && dr_bound <= 4u) {
+        const uint32_t dr_bound = sys->cpu->DR & 0x00FFFFFFu;
+        if (sys->cpu->insn_item != 0u && (sys->cpu->DR >> 30) == 1u && dr_bound >= 1u && dr_bound <= 4u) {
             /* A STRING descriptor of 1-4 bytes (CHOPSUPE's SETAD: `LDTB X'58000002'; LDA AD; ST (DR)`): the
              * value is right-justified, so the string receives the LOW-ORDER `bound` bytes of ACC.  (A byte-VECTOR
              * element, type 0, is the top-byte case below.) */
             uint32_t va = insn_operand_addr(sys, operand);
             for (uint32_t i = 0; i < dr_bound; i++)
-                mem_write8_acr(sys, va + i, (uint8_t)(sys->cpu.ACC >> (8u * (dr_bound - 1u - i))), cpu_get_acr(sys));
-        } else if (sys->cpu.insn_item == 1u || sys->cpu.insn_item == 2u) {
+                mem_write8_acr(sys, va + i, (uint8_t)(sys->cpu->ACC >> (8u * (dr_bound - 1u - i))), cpu_get_acr(sys));
+        } else if (sys->cpu->insn_item == 1u || sys->cpu->insn_item == 2u) {
             /* An 8/16-bit item.  Two idioms reach here and they put the value in different ends of ACC:
              *   - `(DR+n)` (the record-field read-modify-write `LSS (DR+n); USH 8; USH -8; OR v<<24; ST (DR+n)`)
              *     has the value in the TOP bits -- store those;
@@ -2599,7 +2552,7 @@ static void op_st(system_t *sys, uint8_t reg, uint32_t operand) {
              *     has it right-justified.  When nothing is in the top byte (or halfword) the value is in the
              *     low end, so store that. */
             const uint32_t va = insn_operand_addr(sys, operand);
-            const uint32_t n = sys->cpu.insn_item;
+            const uint32_t n = sys->cpu->insn_item;
             const uint32_t topmask = n == 1u ? 0xFF000000u : 0xFFFF0000u;
             /* OCP 3.2: an operand written to a narrower item is truncated on the LEFT, so the low-order bits
              * are the ones stored.  The top-byte form is kept only where the top bits carry the value. */
@@ -2608,20 +2561,20 @@ static void op_st(system_t *sys, uint8_t reg, uint32_t operand) {
              * ones stored. */
             /* A byte stored through (DR+n) whose value sits entirely in the low byte is a plain right-justified store
              * (`LSS v; LD desc; ST (DR+n)`): the read-modify-write idiom always has its value in the top byte. */
-            const bool dr_small = (n == 1u && sys->cpu.insn_form == ADDR_DR && (sys->cpu.ACC & 0xFFFFFF00u) == 0u);
+            const bool dr_small = (n == 1u && sys->cpu->insn_form == ADDR_DR && (sys->cpu->ACC & 0xFFFFFF00u) == 0u);
             /* Audit (every narrow store of a 100M-step loader boot, by addressing form): the value is always in the
              * low end of ACC -- never only in the top byte.  The one idiom that puts it in the top is the record-field
              * read-modify-write, which is `ST (DR+n)` (ADDR_DR) only.  So every form other than ADDR_DR stores the low
              * bits whenever the top part of ACC is clear, and ADDR_DR does so for a halfword or a byte below 256. */
-            const addr_form_t f = sys->cpu.insn_form;
-            const bool top_clear = (sys->cpu.ACC & topmask) == 0u;
+            const addr_form_t f = sys->cpu->insn_form;
+            const bool top_clear = (sys->cpu->ACC & topmask) == 0u;
             const bool low = top_clear && (f != ADDR_DR || n == 2u || dr_small);
             for (uint32_t i = 0; i < n; i++) {
                 uint32_t sh = low ? 8u * (n - 1u - i) : 24u - 8u * i;
-                mem_write8_acr(sys, va + i, (uint8_t)(sys->cpu.ACC >> sh), cpu_get_acr(sys));
+                mem_write8_acr(sys, va + i, (uint8_t)(sys->cpu->ACC >> sh), cpu_get_acr(sys));
             }
         } else {
-            mem_write32_xlated(sys, phys, sys->cpu.ACC);
+            mem_write32_xlated(sys, phys, sys->cpu->ACC);
         }
     }
     /* Store through the top-of-stack row pushes the frame on.  Done after the
@@ -2673,7 +2626,7 @@ static void op_inca(system_t *sys, uint8_t reg, uint32_t operand) {
      * arith_operand; a literal is still its signed value. */
     uint32_t inc;
     if (!arith_operand(sys, operand, &inc)) { sys->master_beats += 2; return; }
-    sys->cpu.DR_HI += inc;                    /* bits 32-63: the address */
+    sys->cpu->DR_HI += inc;                    /* bits 32-63: the address */
     sys->master_beats += 2;                   /* DR_HI only; DR is untouched */
 }
 /* VAL 10 -- 8.11, "Validate address": check validity of DR by OP,..,..;
@@ -2713,7 +2666,7 @@ static void op_val(system_t *sys, uint8_t reg, uint32_t operand)
     uint32_t op;
     if (!arith_operand(sys, operand, &op)) { sys->master_beats += 2; return; }
     const uint8_t key = (uint8_t)((op >> PSR_ACR_SHIFT) & PSR_ACR_MASK);
-    const uint32_t w0 = sys->cpu.DR, first = sys->cpu.DR_HI;
+    const uint32_t w0 = sys->cpu->DR, first = sys->cpu->DR_HI;
     const uint8_t type = desc_type_of(w0), size = desc_size_of(w0);
     const uint32_t bound = DESC_BOUND(w0);
     sys->master_beats += 2;
@@ -2745,8 +2698,8 @@ static void op_val(system_t *sys, uint8_t reg, uint32_t operand)
         return;
     }
     /* In the stack segment the field must lie below the current frame (LNB); then it is simply valid. */
-    if ((last >> 18) == (sys->cpu.LNB >> 18)) {
-        if (last >= sys->cpu.LNB) { cpu_set_cc(sys, 3u); return; }
+    if ((last >> 18) == (sys->cpu->LNB >> 18)) {
+        if (last >= sys->cpu->LNB) { cpu_set_cc(sys, 3u); return; }
         cpu_set_cc(sys, 0u);
         return;
     }
@@ -2838,7 +2791,7 @@ static void op_sig(system_t *sys, uint8_t reg, uint32_t operand)
      * the literal form has no address to store a descriptor in at all, and an
      * indirect form would store it where the descriptor points. */
     if (cpu_store_to_literal(sys, 0x28)) { sys->master_beats += 2; return; }
-    switch (sys->cpu.insn_form) {
+    switch (sys->cpu->insn_form) {
         case ADDR_LNB_INDIRECT: case ADDR_LNB_INDIRECT_B:
         case ADDR_XNB_INDIRECT: case ADDR_XNB_INDIRECT_B:
         case ADDR_PC_INDIRECT:  case ADDR_PC_INDIRECT_B:
@@ -2848,15 +2801,15 @@ static void op_sig(system_t *sys, uint8_t reg, uint32_t operand)
         case ADDR_B_INDIRECT:   case ADDR_B_INDIRECT_B:
             fprintf(stderr, "[CPU] SIG 28 indirect: 8.10 states 'Indirect address "
                     "forms are not permitted' (12.8/12.2) -- nothing is stored\n");
-            cpu_raise_trap(sys, VECT_PROGRAM_TRAP, sys->cpu.PC);
+            cpu_raise_trap(sys, VECT_PROGRAM_TRAP, sys->cpu->PC);
             return;
         default: break;
     }
-    if (sys->cpu.cc == 0) {
+    if (sys->cpu->cc == 0) {
         uint32_t phys = mmu_translate_write(sys, insn_operand_addr(sys, operand));
         if (phys != ~0u) {
             mem_write32_xlated(sys, phys,     0x58000001u);   /* type 1, size 3, length 1: fig 15 reads left to right, so the byte is 0x58 */
-            store_second(sys, phys, sys->cpu.DR_HI - 1u);
+            store_second(sys, phys, sys->cpu->DR_HI - 1u);
         }
         cpu_set_cc(sys, 1);
     }
@@ -2866,8 +2819,8 @@ static void op_sig(system_t *sys, uint8_t reg, uint32_t operand)
 static void op_ldd(system_t *sys, uint8_t reg, uint32_t operand) {
     (void)reg; uint32_t phys = mmu_translate_check(sys, insn_operand_addr(sys, operand));
     if (phys != ~0u) {
-        sys->cpu.DR = mem_read32_phys(sys, phys);
-        sys->cpu.ACC = mem_read32_phys(sys, pnext(sys, phys));
+        sys->cpu->DR = mem_read32_phys(sys, phys);
+        sys->cpu->ACC = mem_read32_phys(sys, pnext(sys, phys));
     }
     sys->master_beats += 2;
 }
@@ -2879,8 +2832,8 @@ static void op_lst(system_t *sys, uint8_t reg, uint32_t operand) {
     if (phys == ~0u) return;
     segment_descriptor_t d;
     if (!mem_read_descriptor(sys, phys, &d)) return;
-    sys->cpu.ACC = d.real_addr;
-    sys->cpu.DR  = d.limit;
+    sys->cpu->ACC = d.real_addr;
+    sys->cpu->DR  = d.limit;
     sys->master_beats += 2;
 }
 
@@ -2890,8 +2843,8 @@ static void op_scmp(system_t *sys, uint8_t reg, uint32_t operand) {
 
 
 static void op_lsl(system_t *sys, uint8_t reg, uint32_t operand) {
-    (void)reg; sys->cpu.ACC = sys->cpu.ACC << (operand & 0x1F);
-    update_psr_flags(sys, sys->cpu.ACC);
+    (void)reg; sys->cpu->ACC = sys->cpu->ACC << (operand & 0x1F);
+    update_psr_flags(sys, sys->cpu->ACC);
     sys->master_beats += 2;
 }
 /* LB (7A) -- SFL.md 11.4: "LB | 7A | P | 7.1 | Load B | B' = OP,..,..; OV' = 0".
@@ -2904,7 +2857,7 @@ static void op_lsl(system_t *sys, uint8_t reg, uint32_t operand) {
  *     contents of B may be used as a modifier in fetching the operand.
  *     CC             : Unaltered.
  *
- * So CC is unaltered, and the handler's `update_psr_flags(sys, sys->cpu.B)` --
+ * So CC is unaltered, and the handler's `update_psr_flags(sys, sys->cpu->B)` --
  * annotated "OV' = 0" -- was setting the condition code on every load.  That is
  * the same mislabelled call op_slb had, one function up, and the same defect
  * class as ICP and UCP: the comment named the effect the manual states, and the
@@ -2956,15 +2909,15 @@ static void op_lb(system_t *sys, uint8_t reg, uint32_t operand) {
     if (cpu_image_store_operand(sys, &is_loc)) {
         if (g_is_read_trapped) { sys->master_beats += 2; return; }
         v = is_loc;
-    } else if (sys->cpu.insn_form == ADDR_LITERAL ||
-        sys->cpu.insn_form == ADDR_UNASSIGNED)
+    } else if (sys->cpu->insn_form == ADDR_LITERAL ||
+        sys->cpu->insn_form == ADDR_UNASSIGNED)
         v = insn_lit_load(sys);       /* k"=0: N is the value, 18 bits wide */
     else {
         uint32_t phys = mmu_translate_check(sys, insn_operand_addr(sys, operand));
         if (phys == ~0u) { sys->master_beats += 2; return; }
         v = mem_read_item(sys, insn_operand_addr(sys, operand), phys);
     }
-    sys->cpu.B = v;
+    sys->cpu->B = v;
     /* CC unaltered: 7.1 says so.  The call this replaces was labelled
      * "OV' = 0", which misdescribed it -- update_psr_flags is cpu_set_cc
      * and clears no overflow.  The overflow half of 7.1 stays a note. */
@@ -3005,42 +2958,42 @@ static void op_adb(system_t *sys, uint8_t reg, uint32_t operand) {
     (void)reg;
     /* the operand is an address FORM (ADB TOS, ADB (LNB+n), ADB %B ...), not the raw N field */
     uint32_t opv = operand;
-    if (sys->cpu.insn_form == ADDR_LITERAL || sys->cpu.insn_form == ADDR_UNASSIGNED)
+    if (sys->cpu->insn_form == ADDR_LITERAL || sys->cpu->insn_form == ADDR_UNASSIGNED)
         opv = (uint32_t)literal_operand_signed(sys);
-    if (sys->cpu.insn_form != ADDR_LITERAL && sys->cpu.insn_form != ADDR_UNASSIGNED &&
+    if (sys->cpu->insn_form != ADDR_LITERAL && sys->cpu->insn_form != ADDR_UNASSIGNED &&
         !arith_operand(sys, operand, &opv)) { sys->master_beats += 2; return; }
-    int64_t r = (int64_t)(int32_t)sys->cpu.B + (int64_t)(int32_t)opv;
-    sys->cpu.B = (uint32_t)r;
-    if (r != (int64_t)(int32_t)(uint32_t)r) sys->cpu.PSR |= PSR_OV;
-    else                                    sys->cpu.PSR &= ~(uint32_t)PSR_OV;
+    int64_t r = (int64_t)(int32_t)sys->cpu->B + (int64_t)(int32_t)opv;
+    sys->cpu->B = (uint32_t)r;
+    if (r != (int64_t)(int32_t)(uint32_t)r) sys->cpu->PSR |= PSR_OV;
+    else                                    sys->cpu->PSR &= ~(uint32_t)PSR_OV;
     sys->master_beats += 4;
 }
 static void op_sbb(system_t *sys, uint8_t reg, uint32_t operand) {
     (void)reg;
     /* the operand is an address FORM (ADB TOS, ADB (LNB+n), ADB %B ...), not the raw N field */
     uint32_t opv = operand;
-    if (sys->cpu.insn_form == ADDR_LITERAL || sys->cpu.insn_form == ADDR_UNASSIGNED)
+    if (sys->cpu->insn_form == ADDR_LITERAL || sys->cpu->insn_form == ADDR_UNASSIGNED)
         opv = (uint32_t)literal_operand_signed(sys);
-    if (sys->cpu.insn_form != ADDR_LITERAL && sys->cpu.insn_form != ADDR_UNASSIGNED &&
+    if (sys->cpu->insn_form != ADDR_LITERAL && sys->cpu->insn_form != ADDR_UNASSIGNED &&
         !arith_operand(sys, operand, &opv)) { sys->master_beats += 2; return; }
-    int64_t r = (int64_t)(int32_t)sys->cpu.B - (int64_t)(int32_t)opv;
-    sys->cpu.B = (uint32_t)r;
-    if (r != (int64_t)(int32_t)(uint32_t)r) sys->cpu.PSR |= PSR_OV;
-    else                                    sys->cpu.PSR &= ~(uint32_t)PSR_OV;
+    int64_t r = (int64_t)(int32_t)sys->cpu->B - (int64_t)(int32_t)opv;
+    sys->cpu->B = (uint32_t)r;
+    if (r != (int64_t)(int32_t)(uint32_t)r) sys->cpu->PSR |= PSR_OV;
+    else                                    sys->cpu->PSR &= ~(uint32_t)PSR_OV;
     sys->master_beats += 4;
 }
 static void op_myb(system_t *sys, uint8_t reg, uint32_t operand) {
     (void)reg;
     /* the operand is an address FORM (ADB TOS, ADB (LNB+n), ADB %B ...), not the raw N field */
     uint32_t opv = operand;
-    if (sys->cpu.insn_form == ADDR_LITERAL || sys->cpu.insn_form == ADDR_UNASSIGNED)
+    if (sys->cpu->insn_form == ADDR_LITERAL || sys->cpu->insn_form == ADDR_UNASSIGNED)
         opv = (uint32_t)literal_operand_signed(sys);
-    if (sys->cpu.insn_form != ADDR_LITERAL && sys->cpu.insn_form != ADDR_UNASSIGNED &&
+    if (sys->cpu->insn_form != ADDR_LITERAL && sys->cpu->insn_form != ADDR_UNASSIGNED &&
         !arith_operand(sys, operand, &opv)) { sys->master_beats += 2; return; }
-    int64_t r = (int64_t)(int32_t)sys->cpu.B * (int64_t)(int32_t)opv;
-    sys->cpu.B = (uint32_t)r;
-    if (r != (int64_t)(int32_t)(uint32_t)r) sys->cpu.PSR |= PSR_OV;
-    else                                    sys->cpu.PSR &= ~(uint32_t)PSR_OV;
+    int64_t r = (int64_t)(int32_t)sys->cpu->B * (int64_t)(int32_t)opv;
+    sys->cpu->B = (uint32_t)r;
+    if (r != (int64_t)(int32_t)(uint32_t)r) sys->cpu->PSR |= PSR_OV;
+    else                                    sys->cpu->PSR &= ~(uint32_t)PSR_OV;
     sys->master_beats += 4;
 }
 /* CC = carry / borrow, and WHICH CODE.
@@ -3096,7 +3049,7 @@ static void op_uad(system_t *sys, uint8_t reg, uint32_t operand) {
     uint64_t stored = (acs == 2u) ? r : (uint64_t)(uint32_t)r;
     cpu_set_cc(sys, (stored < a) ? 2u : 0u);      /* carry -> "greater" */
     dec_acc_put(sys, acs, r);
-    sys->cpu.PSR &= ~(uint32_t)PSR_OV;            /* 9.22: OV' = 0 */
+    sys->cpu->PSR &= ~(uint32_t)PSR_OV;            /* 9.22: OV' = 0 */
     sys->master_beats += 2;
 }
 
@@ -3152,7 +3105,7 @@ static void op_cpb(system_t *sys, uint8_t reg, uint32_t operand) {
     (void)reg;
     uint32_t v;
     if (!arith_operand(sys, operand, &v)) return;
-    uint32_t b = sys->cpu.B;
+    uint32_t b = sys->cpu->B;
     cpu_set_cc(sys, (b == v) ? 0u : ((int32_t)b < (int32_t)v) ? 1u : 2u);   /* arithmetic compare */
     sys->master_beats += 2;
 }
@@ -3178,11 +3131,11 @@ static void op_cpi_b(system_t *sys, uint8_t reg, uint32_t operand) {
     (void)reg;
     uint32_t v;
     if (!arith_operand(sys, operand, &v)) return;   /* trap taken; do not retire */
-    uint32_t b = sys->cpu.B;
+    uint32_t b = sys->cpu->B;
     cpu_set_cc(sys, (b == v) ? 0u : ((int32_t)b < (int32_t)v) ? 1u : 2u);   /* an ARITHMETIC compare: -1 < 15 */
-    if (b == 0x7FFFFFFFu) sys->cpu.PSR |= PSR_OV;    /* 2^31-1 -> -2^31 */
-    else                  sys->cpu.PSR &= ~(uint32_t)PSR_OV;
-    sys->cpu.B = b + 1u;
+    if (b == 0x7FFFFFFFu) sys->cpu->PSR |= PSR_OV;    /* 2^31-1 -> -2^31 */
+    else                  sys->cpu->PSR &= ~(uint32_t)PSR_OV;
+    sys->cpu->B = b + 1u;
     sys->master_beats += 4;
 }
 /* The descriptor accessors are defined with chapter 10's code, far below here,
@@ -3229,7 +3182,7 @@ static bool bound_check_masked(const system_t *sys);
 static void op_vmy(system_t *sys, uint8_t reg, uint32_t operand)
 {
     (void)reg;
-    switch (sys->cpu.insn_form) {
+    switch (sys->cpu->insn_form) {
         case ADDR_LNB_INDIRECT: case ADDR_LNB_INDIRECT_B:
         case ADDR_XNB_INDIRECT: case ADDR_XNB_INDIRECT_B:
         case ADDR_PC_INDIRECT:  case ADDR_PC_INDIRECT_B:
@@ -3239,7 +3192,7 @@ static void op_vmy(system_t *sys, uint8_t reg, uint32_t operand)
         case ADDR_B_INDIRECT:   case ADDR_B_INDIRECT_B:
             fprintf(stderr, "[CPU] VMY 2C indirect: 7.9 lists 'Indirect address form "
                     "(see 12.8/12.2)' as a program error -- nothing changed\n");
-            cpu_raise_trap(sys, VECT_PROGRAM_TRAP, sys->cpu.PC);
+            cpu_raise_trap(sys, VECT_PROGRAM_TRAP, sys->cpu->PC);
             return;
         default: break;
     }
@@ -3249,11 +3202,11 @@ static void op_vmy(system_t *sys, uint8_t reg, uint32_t operand)
         fprintf(stderr, "[CPU] VMY 2C: 7.9 requires DR to hold a type 0 descriptor "
                 "with size code 32 bits (= %u), and it holds type %u size %u -- "
                 "nothing changed\n", DESC_SIZE_32, desc_type(sys), desc_size(sys));
-        cpu_raise_trap(sys, VECT_PROGRAM_TRAP, sys->cpu.PC);
+        cpu_raise_trap(sys, VECT_PROGRAM_TRAP, sys->cpu->PC);
         return;
     }
     uint8_t  acr  = cpu_get_acr(sys);
-    uint32_t base = sys->cpu.DR_HI;
+    uint32_t base = sys->cpu->DR_HI;
     uint32_t i_raw;
     if (!arith_operand(sys, operand, &i_raw)) return;
     int32_t  i = (int32_t)i_raw;
@@ -3266,21 +3219,21 @@ static void op_vmy(system_t *sys, uint8_t reg, uint32_t operand)
     if (r >= z && !bound_check_masked(sys)) {
         fprintf(stderr, "[CPU] VMY 2C: (i-x)y = (%d-%d)*%d = %d is not less than "
                 "z = %d, and 7.9's program-error list INCLUDES equality -- B "
-                "unchanged\n", i, x, y, r, z);
+                "unchanged (PC %08X)\n", i, x, y, r, z, sys->cpu->PC);
         PE_NOTE(PE_VMY_RANGE);
-        cpu_raise_trap(sys, VECT_PROGRAM_TRAP, sys->cpu.PC);
+        cpu_raise_trap(sys, VECT_PROGRAM_TRAP, sys->cpu->PC);
         return;
     }
-    sys->cpu.B = (uint32_t)r;
+    sys->cpu->B = (uint32_t)r;
     /* Order Code 7.9 (ocp p.194): "As each of x, y and z are accessed the address in DR is
      * incremented by 4 and the bound decreased by 1 ... after execution of the function the
      * address will be increased by 12 and the bound decreased by 3."  This is how the next
      * dimension's VMY finds its triplet without the compiler reloading DR. */
-    sys->cpu.DR_HI += 12u;
+    sys->cpu->DR_HI += 12u;
     {
-        uint32_t bound = sys->cpu.DR & 0x00FFFFFFu;
+        uint32_t bound = sys->cpu->DR & 0x00FFFFFFu;
         bound = bound >= 3u ? bound - 3u : 0u;
-        sys->cpu.DR = (sys->cpu.DR & 0xFF000000u) | bound;
+        sys->cpu->DR = (sys->cpu->DR & 0xFF000000u) | bound;
     }
     sys->master_beats += 2;
 }
@@ -3358,25 +3311,25 @@ static void op_lln(system_t *sys, uint8_t reg, uint32_t operand)
      * left unaltered by the instruction (the trap push then moves it, which is the
      * interrupt, not the instruction).  CPU_SSN is 4 -- EMAS's supervisor value,
      * chop22bs.imp:1688 -- so a descriptor carrying any other SSN is refused. */
-    if (ssn_field != (sys->cpu.SSN & CPU_SSN_FIELD_MASK)) {
+    if (ssn_field != (sys->cpu->SSN & CPU_SSN_FIELD_MASK)) {
         fprintf(stderr, "[CPU] LLN 7C: descriptor SSN field 0x%X is not the current "
                 "stack number 0x%X -- program error (SFL.md 1333 / PSD 7.4.2.8.2), "
-                "LNB unaltered\n", ssn_field, sys->cpu.SSN & CPU_SSN_FIELD_MASK);
-        cpu_raise_trap(sys, VECT_PROGRAM_TRAP, sys->cpu.PC);
+                "LNB unaltered\n", ssn_field, sys->cpu->SSN & CPU_SSN_FIELD_MASK);
+        cpu_raise_trap(sys, VECT_PROGRAM_TRAP, sys->cpu->PC);
         return;
     }
-    if (lnb_field >= (sys->cpu.SF & 0x3FFFFu)) {
+    if (lnb_field >= (sys->cpu->SF & 0x3FFFFu)) {
         fprintf(stderr, "[CPU] LLN 7C: descriptor LNB 0x%X is not below SF 0x%08X "
                 "-- program error (SFL.md 1333 / PSD 7.4.2.8.3), LNB unaltered\n",
-                lnb_field, sys->cpu.SF);
-        cpu_raise_trap(sys, VECT_PROGRAM_TRAP, sys->cpu.PC);
+                lnb_field, sys->cpu->SF);
+        cpu_raise_trap(sys, VECT_PROGRAM_TRAP, sys->cpu->PC);
         return;
     }
     /* Both conditions hold, so this is the load.  SFL.md 5.1: "Addressing below LNB is
      * not possible: LNB is always <= SF", and the check above is that inequality, so
      * the value installed is a valid frame base rather than the 0-3 the old code
      * managed to produce. */
-    sys->cpu.LNB = (sys->cpu.LNB & ~0x3FFFFu) | lnb_field;   /* keep a segment already in the register */
+    sys->cpu->LNB = (sys->cpu->LNB & ~0x3FFFFu) | lnb_field;   /* keep a segment already in the register */
     sys->master_beats += 2;
 }
 
@@ -3438,28 +3391,28 @@ static void op_lln(system_t *sys, uint8_t reg, uint32_t operand)
 static void op_raln(system_t *sys, uint8_t reg, uint32_t operand) {
     (void)reg;
     int32_t words;
-    if (sys->cpu.insn_form == ADDR_B) {
-        words = (int32_t)sys->cpu.B;               /* the operand IS B */
+    if (sys->cpu->insn_form == ADDR_B) {
+        words = (int32_t)sys->cpu->B;               /* the operand IS B */
     } else {
         uint32_t raw;
         if (!arith_operand(sys, operand, &raw)) return;  /* trap taken; do not retire */
         words = (int32_t)raw;                      /* a count of words */
     }
-    uint32_t room = (sys->cpu.SF - sys->cpu.LNB) >> 2;   /* SF >= LNB is invariant; in words */
+    uint32_t room = (sys->cpu->SF - sys->cpu->LNB) >> 2;   /* SF >= LNB is invariant; in words */
     if (words < 0) {
         fprintf(stderr, "[CPU] RALN 6C: operand %d is negative and 4.5's "
                 "program-error list names 'Operand < 0' -- LNB unchanged\n", words);
-        cpu_raise_trap(sys, VECT_PROGRAM_TRAP, sys->cpu.PC);
+        cpu_raise_trap(sys, VECT_PROGRAM_TRAP, sys->cpu->PC);
         return;
     }
     if ((uint32_t)words > room) {
         fprintf(stderr, "[CPU] RALN 6C: operand %d exceeds SF-LNB (%u), which "
                 "4.5's program-error list names 'Operand > (SF-LNB)'; the new "
                 "LNB would be below the old -- LNB unchanged\n", words, room);
-        cpu_raise_trap(sys, VECT_PROGRAM_TRAP, sys->cpu.PC);
+        cpu_raise_trap(sys, VECT_PROGRAM_TRAP, sys->cpu->PC);
         return;
     }
-    sys->cpu.LNB = sys->cpu.SF - (uint32_t)words * 4u;
+    sys->cpu->LNB = sys->cpu->SF - (uint32_t)words * 4u;
     sys->master_beats += 2;
 }
 /* ASF (6E) -- Order Code section 4.6 (ocp.pdf PDF page 47):
@@ -3537,8 +3490,8 @@ static void op_asf(system_t *sys, uint8_t reg, uint32_t operand) {
      * have.  The TOS decrement, once four words, is now the one word §11.4's k" = 6
      * row gives: ceil(32 / 32). */
     int32_t amount;
-    if (sys->cpu.insn_form == ADDR_B) {
-        amount = (int32_t)sys->cpu.B;              /* the operand IS B */
+    if (sys->cpu->insn_form == ADDR_B) {
+        amount = (int32_t)sys->cpu->B;              /* the operand IS B */
     } else {
         uint32_t raw;
         if (!arith_operand(sys, operand, &raw)) return;   /* trap taken; do not retire */
@@ -3555,8 +3508,8 @@ static void op_asf(system_t *sys, uint8_t reg, uint32_t operand) {
      * k" = 6 operand leaves SF alone and only a STORE through TOS advances it
      * (store_advance_frame_if_top_of_stack) -- so 4.6's decrement is applied here, by
      * the instruction that consumes the item. */
-    uint32_t base = sys->cpu.SF;
-    switch (sys->cpu.insn_form) {
+    uint32_t base = sys->cpu->SF;
+    switch (sys->cpu->insn_form) {
         case ADDR_TOS: case ADDR_DR_TOS:
         case ADDR_TOS_INDIRECT: case ADDR_TOS_INDIRECT_B:
             base -= 4;                     /* ceil(32 / 32) words */
@@ -3604,18 +3557,18 @@ static void op_asf(system_t *sys, uint8_t reg, uint32_t operand) {
     if (!hi_ok || !carry_ok) {
         fprintf(stderr, "[CPU] ASF 6E: the count 0x%08X would take SF 0x%08X out of "
                 "the segment (4.6 check 1, \"segment overflow\") -- SF unaltered\n",
-                (uint32_t)amount, sys->cpu.SF);
-        cpu_raise_trap(sys, VECT_PROGRAM_TRAP, sys->cpu.PC);
+                (uint32_t)amount, sys->cpu->SF);
+        cpu_raise_trap(sys, VECT_PROGRAM_TRAP, sys->cpu->PC);
         return;
     }
-    if (new_sf <= sys->cpu.LNB) {
+    if (new_sf <= sys->cpu->LNB) {
         fprintf(stderr, "[CPU] ASF 6E: the new SF 0x%08X would not be greater than "
                 "LNB 0x%08X, and 4.6's check 2 makes that a program error -- SF "
-                "unaltered\n", new_sf, sys->cpu.LNB);
-        cpu_raise_trap(sys, VECT_PROGRAM_TRAP, sys->cpu.PC);
+                "unaltered\n", new_sf, sys->cpu->LNB);
+        cpu_raise_trap(sys, VECT_PROGRAM_TRAP, sys->cpu->PC);
         return;
     }
-    sys->cpu.SF = new_sf;
+    sys->cpu->SF = new_sf;
     sys->master_beats += 2;
 }
 
@@ -3646,11 +3599,11 @@ static void op_asf(system_t *sys, uint8_t reg, uint32_t operand) {
 static void op_lxn(system_t *sys, uint8_t reg, uint32_t operand) {
     (void)reg;
     uint32_t v;
-    if (sys->cpu.insn_form == ADDR_LITERAL ||
-        sys->cpu.insn_form == ADDR_UNASSIGNED)
+    if (sys->cpu->insn_form == ADDR_LITERAL ||
+        sys->cpu->insn_form == ADDR_UNASSIGNED)
         v = insn_lit_load(sys);       /* the 18-bit N, zero-extended to 30 */
-    else if (sys->cpu.insn_form == ADDR_B)
-        v = sys->cpu.B;                 /* `LXN %B`: the operand is the B register itself */
+    else if (sys->cpu->insn_form == ADDR_B)
+        v = sys->cpu->B;                 /* `LXN %B`: the operand is the B register itself */
     else {
         uint32_t phys = mmu_translate_check(sys, insn_operand_addr(sys, operand));
         if (phys == ~0u) { sys->master_beats += 2; return; }
@@ -3660,7 +3613,7 @@ static void op_lxn(system_t *sys, uint8_t reg, uint32_t operand) {
      * address -- every (XNB+N) operand is XNB + 4N and ACT / the PSD 9.3 load put a full address in
      * it -- so the value is kept whole with those two bits clear.  Masking to 30 bits instead
      * dropped the segment number (X'80180000' became X'00180000'). */
-    sys->cpu.XNB = v & ~3u;
+    sys->cpu->XNB = v & ~3u;
     sys->master_beats += 2;
 }
 /* PRCL (18, primary) is the PRE-CALL instruction: SFL.md 11.4 gives
@@ -3715,18 +3668,18 @@ static void op_prcl(system_t *sys, uint8_t reg, uint32_t operand) {
     /* a) The operand is a 7-bit literal, carried in N. */
     uint32_t lit = insn_n_unsigned(sys) & 0x7Fu;
     /* b) SF even -> increment by 1. */
-    bool aligned = ((sys->cpu.SF & 4u) == 0u);   /* SF even as a word number */
-    if (aligned) sys->cpu.SF += 4;
+    bool aligned = ((sys->cpu->SF & 4u) == 0u);   /* SF even as a word number */
+    if (aligned) sys->cpu->SF += 4;
     /* c) Stack the (SSN << 18) | (OLD LNB << 2) descriptor at SF, bit 31 set
      * when b) fired, then SF++.  The same layout STLN/STSF write (4.7). */
-    uint32_t desc = cpu_stack_descriptor(sys, sys->cpu.LNB);
+    uint32_t desc = cpu_stack_descriptor(sys, sys->cpu->LNB);
     if (aligned) desc |= 1u;           /* "bit 31" counts from the left: it is the LOW bit */
-    uint32_t phys = mmu_translate_write(sys, sys->cpu.SF);
+    uint32_t phys = mmu_translate_write(sys, sys->cpu->SF);
     if (phys != ~0u) mem_write32_phys(sys, phys, desc);
-    sys->cpu.TOS = sys->cpu.SF;
-    sys->cpu.SF += 4;
+    sys->cpu->TOS = sys->cpu->SF;
+    sys->cpu->SF += 4;
     /* d) ASF: the operand is a signed number of words (4.6). */
-    sys->cpu.SF += lit * 4u;
+    sys->cpu->SF += lit * 4u;
     sys->master_beats += 2;
 }
 /* MPSR 32 - "Modify PSR".  Order Code 5.10, fig 25.  The manual's operand
@@ -3830,10 +3783,10 @@ static void op_mpsr(system_t *sys, uint8_t reg, uint32_t operand)
         return;
     }
     uint32_t pattern = (op >> 8) & 0xFFu;           /* PSD 16-23 = C bits 15-8 */
-    uint32_t pm = (sys->cpu.PSR >> PSR_PM_SHIFT) & PSR_PM_MASK;
+    uint32_t pm = (sys->cpu->PSR >> PSR_PM_SHIFT) & PSR_PM_MASK;
     if (en_pm_set) pm |= pattern;
     if (en_pm_clr) pm &= ~((~pattern) & 0xFFu);
-    sys->cpu.PSR = (sys->cpu.PSR & ~((uint32_t)PSR_PM_MASK << PSR_PM_SHIFT))
+    sys->cpu->PSR = (sys->cpu->PSR & ~((uint32_t)PSR_PM_MASK << PSR_PM_SHIFT))
                  | (pm << PSR_PM_SHIFT);
     if (en_cc) cpu_set_cc(sys, (uint8_t)((op >> 2) & 3u));  /* PSD 28-29 = C bits 3-2 */
     if (en_acs) {
@@ -3841,7 +3794,7 @@ static void op_mpsr(system_t *sys, uint8_t reg, uint32_t operand)
         if (acs == 0u) {                           /* 13.7, and 10.4's invalid width */
             fprintf(stderr, "[CPU] MPSR 32: the operand sets ACS = 0, which 13.7 "
                     "makes a program error -- PSR left unaltered\n");
-            cpu_raise_trap(sys, VECT_PROGRAM_TRAP, sys->cpu.PC);
+            cpu_raise_trap(sys, VECT_PROGRAM_TRAP, sys->cpu->PC);
             sys->master_beats += 2;
             return;
         }
@@ -3850,7 +3803,7 @@ static void op_mpsr(system_t *sys, uint8_t reg, uint32_t operand)
          * first memory word in ACC and its second in ACC_HI (op_lsd), and the second is the least
          * significant, so it becomes the 32-bit accumulator.  stboot1s depends on it:
          * `LSD CONFIGK; MPSR X'11'; OR FIXA; ST CONAD` takes the ADDRESS word of the descriptor. */
-        if (acs == 1u && cpu_get_acs(sys) == 2u) { sys->cpu.ACC = sys->cpu.ACC_HI; sys->cpu.ACC_HI = 0; }
+        if (acs == 1u && cpu_get_acs(sys) == 2u) { sys->cpu->ACC = sys->cpu->ACC_HI; sys->cpu->ACC_HI = 0; }
         cpu_set_acs(sys, (uint8_t)acs);
     }
     sys->master_beats += 2;
@@ -3913,12 +3866,12 @@ static void op_cpsr(system_t *sys, uint8_t reg, uint32_t operand)
      * CPSR/MPSR round trip work -- so they are placed with the PSR's own macros
      * rather than with literal shifts.  The literal ones (<<16, <<28, <<30) were
      * the same mirror error the PSR masks had. */
-    uint32_t v = ((sys->cpu.PSR >> PSR_PM_SHIFT) & PSR_PM_MASK) << PSR_PM_SHIFT  /* PM */
-               | (((sys->cpu.PSR >> PSR_CC_SHIFT) & PSR_CC_MASK) << PSR_CC_SHIFT) /* CC */
+    uint32_t v = ((sys->cpu->PSR >> PSR_PM_SHIFT) & PSR_PM_MASK) << PSR_PM_SHIFT  /* PM */
+               | (((sys->cpu->PSR >> PSR_CC_SHIFT) & PSR_CC_MASK) << PSR_CC_SHIFT) /* CC */
                | ((uint32_t)cpu_get_acs(sys) << PSR_ACS_SHIFT)              /* ACS  */
                | CPSR_CONTROL_ENABLE_BITS;
-    if (sys->cpu.insn_form == ADDR_B) {          /* `CPSR %B`: the operand IS the B register (CHOPSUPE's WAIT) */
-        sys->cpu.B = v;
+    if (sys->cpu->insn_form == ADDR_B) {          /* `CPSR %B`: the operand IS the B register (CHOPSUPE's WAIT) */
+        sys->cpu->B = v;
         sys->master_beats += 2;
         return;
     }
@@ -3967,22 +3920,22 @@ static void op_act(system_t *sys, uint8_t reg, uint32_t operand) {
     (void)reg;
     /* 9.1: PRIV must be set.  7.4.2.9.6 makes its absence a privilege program
      * error ("Diagnose or Activate executed without privilege permission"). */
-    if (!(sys->cpu.PSR & PSR_PRIV)) {
+    if (!(sys->cpu->PSR & PSR_PRIV)) {
         fprintf(stderr, "[CPU] ACT 3E without PRIV: 9.1 requires PRIV = 1 for "
                 "Activate, and 7.4.2.9.6 is a program error -- nothing "
                 "changed\n");
-        cpu_raise_trap(sys, VECT_PROGRAM_TRAP, sys->cpu.PC);
+        cpu_raise_trap(sys, VECT_PROGRAM_TRAP, sys->cpu->PC);
         return;
     }
     /* The operand is 128 bits, so it cannot be a literal (18 at most) and it
      * cannot be the unassigned k"=1 form, which 7.4.2.12.4 is a program
      * error for. */
-    if (sys->cpu.insn_form == ADDR_LITERAL ||
-        sys->cpu.insn_form == ADDR_UNASSIGNED) {
+    if (sys->cpu->insn_form == ADDR_LITERAL ||
+        sys->cpu->insn_form == ADDR_UNASSIGNED) {
         fprintf(stderr, "[CPU] ACT 3E with a literal operand: 9.2's operand is "
                 "128 bits and a literal cannot carry it -- an operand "
                 "addressing error, nothing changed\n");
-        cpu_raise_trap(sys, VECT_PROGRAM_TRAP, sys->cpu.PC);
+        cpu_raise_trap(sys, VECT_PROGRAM_TRAP, sys->cpu->PC);
         return;
     }
     /* "Virtual addressing mode is assumed throughout."  An operand that will
@@ -4007,7 +3960,7 @@ static void op_act(system_t *sys, uint8_t reg, uint32_t operand) {
      * bits, as in LSTB0 (X'00040000' is a limit of 1) and in what CHOPFIX writes
      * (`INF_ACTSSN=STACKSEG<<18`), so the segment number is the word shifted down by 18. */
     uint32_t new_ssn = (w[3] >> 18) & 0x3FFF;
-    sys->cpu.SSN = new_ssn;        /* the stack segment the activated process runs on */
+    sys->cpu->SSN = new_ssn;        /* the stack segment the activated process runs on */
     /* "generate the base address of segment (SSN+1) ... if the segment number
      * is in the range 0-8191, the new LSTB is used to translate it".  The base
      * is the segment's imaginary address, and the translation is the ordinary
@@ -4024,26 +3977,26 @@ static void op_act(system_t *sys, uint8_t reg, uint32_t operand) {
     /* "unload the contents of words 0-15 of that segment ... to the appropriate
      * CPU registers" -- Figure 4 in register order, which is image store lines
      * 0-15's order. */
-    sys->cpu.LNB    = p[0] & ~3u;     /* LNB and SF are word addresses: bits 30-31 are not held */
-    sys->cpu.PSR    = p[1];
-    sys->cpu.cc = (uint8_t)((sys->cpu.PSR >> PSR_CC_SHIFT) & PSR_CC_MASK);   /* the PSR was loaded whole: refresh the cached CC */
-    sys->cpu.PC     = p[2];
-    sys->cpu.SSR    = cpu_ssr_keep_pi_for(sys, p[3]);
-    sys->cpu.SF     = p[4] & ~3u;
-    sys->cpu.IT     = p[5];
-    sys->cpu.IC     = p[6];
-    sys->cpu.CTB    = p[7];
-    sys->cpu.XNB    = p[8];
-    sys->cpu.B      = p[9];
-    sys->cpu.DR     = p[10];
-    sys->cpu.DR_HI  = p[11];
+    sys->cpu->LNB    = p[0] & ~3u;     /* LNB and SF are word addresses: bits 30-31 are not held */
+    sys->cpu->PSR    = p[1];
+    sys->cpu->cc = (uint8_t)((sys->cpu->PSR >> PSR_CC_SHIFT) & PSR_CC_MASK);   /* the PSR was loaded whole: refresh the cached CC */
+    sys->cpu->PC     = p[2];
+    sys->cpu->SSR    = cpu_ssr_keep_pi_for(sys, p[3]);
+    sys->cpu->SF     = p[4] & ~3u;
+    sys->cpu->IT     = p[5];
+    sys->cpu->IC     = p[6];
+    sys->cpu->CTB    = p[7];
+    sys->cpu->XNB    = p[8];
+    sys->cpu->B      = p[9];
+    sys->cpu->DR     = p[10];
+    sys->cpu->DR_HI  = p[11];
     /* PSD 3.1.6 right-justifies ACC: its HIGH word is A2, its LOW word A3.  ACC
      * (our field) is the MORE significant word, so A2 -> ACC and A3 -> ACC_HI. */
     cpu_load_accumulator(sys, &p[12]);
     /* PC came out of the process state, not from the instruction's own length:
      * the retired PC is the activated process's, so the ordinary "PC += insn_len"
      * must not be applied on top of it. */
-    sys->cpu.pc_written = true;
+    sys->cpu->pc_written = true;
     (void)scu1_state;
 
     /* "If bit 31 of the first word of the operand is a 1, and if the EP
@@ -4051,7 +4004,7 @@ static void op_act(system_t *sys, uint8_t reg, uint32_t operand) {
      * occurs on resumption of the process."  The EP bit in SSR is "ignored and
      * is not cleared", so only the MASK is consulted. */
     /* PSD numbers bits from the most significant: "bit 31" is the LEAST significant bit (EMAS sets it with OR X'0000000100000000'). */
-    if ((w[0] & 1u) && !(sys->cpu.SSR & SSR_IM_EP))
+    if ((w[0] & 1u) && !(sys->cpu->SSR & SSR_IM_EP))
         cpu_raise_interrupt(sys, INT_PRIO_EVENT);
 
     sys->master_beats += 2;
@@ -4069,9 +4022,9 @@ static uint8_t cpu_priority_int_class(uint8_t priority);
  * and does not end the wait: waking on it re-entered IDLE at once and spun. */
 static bool cpu_has_unmasked_pending(const system_t *sys) {
     for (int p = 0; p < INT_PRIO_COUNT; p++) {
-        if (!(sys->cpu.pending_interrupts & (1U << p))) continue;
+        if (!(sys->cpu->pending_interrupts & (1U << p))) continue;
         uint8_t cls = cpu_priority_int_class((uint8_t)p);
-        if (cls == 0 || !(sys->cpu.SSR & SSR_IM_FOR_CLASS(cls))) return true;
+        if (cls == 0 || !(sys->cpu->SSR & SSR_IM_FOR_CLASS(cls))) return true;
     }
     return false;
 }
@@ -4079,7 +4032,7 @@ static bool cpu_has_unmasked_pending(const system_t *sys) {
 static void op_idle(system_t *sys, uint8_t reg, uint32_t operand) {
     (void)reg; (void)operand;
     if (cpu_has_unmasked_pending(sys)) { sys->master_beats += 2; return; }
-    sys->cpu.idle = true;
+    sys->cpu->idle = true;
     sys->master_beats += 1;
 }
 /* OUT (3C) -- SFL.md 11.4: "Out | cause class 9 interrupt with OP,..,.. as
@@ -4108,17 +4061,17 @@ static void op_out(system_t *sys, uint8_t reg, uint32_t operand) {
      * interrupted context's PC is the NEXT instruction, which is where the supervisor's ACT resumes it.  With no class-9
      * IST entry (the bare-metal confidence harness) the old behaviour is kept: report the operand on stdout. */
     if (cpu_ist_entry_present(sys, INT_CLASS_OUT)) {
-        const uint32_t out_pc = sys->cpu.PC;
-        sys->cpu.PC += cpu_current_insn_len(sys);
+        const uint32_t out_pc = sys->cpu->PC;
+        sys->cpu->PC += cpu_current_insn_len(sys);
         if (cpu_take_interrupt_psd_53(sys, INT_CLASS_OUT, operand, out_pc)) {
-            if (g_ist_flat_taken) g_ist_flat_taken = false; else sys->cpu.PSR |= PSR_PLI;
-            sys->cpu.pc_written = true;
-            g_trap_sf = sys->cpu.SF; g_trap_pc = sys->cpu.PC; g_trap_sf_valid = true;
+            if (g_ist_flat_taken) g_ist_flat_taken = false; else sys->cpu->PSR |= PSR_PLI;
+            sys->cpu->pc_written = true;
+            g_trap_sf = sys->cpu->SF; g_trap_pc = sys->cpu->PC; g_trap_sf_valid = true;
             g_steered_depth_credit = true;
             sys->master_beats += 2;
             return;
         }
-        sys->cpu.PC = out_pc;
+        sys->cpu->PC = out_pc;
     }
     printf("[EMULATOR 0,0,0] %u\n", operand);
     sys->master_beats += 2;
@@ -4127,7 +4080,7 @@ static void op_lct(system_t *sys, uint8_t reg, uint32_t operand) {
     (void)reg;
     uint32_t v;
     if (!arith_operand(sys, operand, &v)) return;
-    sys->cpu.CTB = v & ~3u;   /* bits 30-31 -- the two LEAST significant -- are ignored; CTB is a byte address */
+    sys->cpu->CTB = v & ~3u;   /* bits 30-31 -- the two LEAST significant -- are ignored; CTB is a byte address */
     sys->master_beats += 2;
 }
 /* TEST (08) -- Order Code 11.5, ocp.pdf p186 sheet 11.5:
@@ -4221,7 +4174,7 @@ static void op_diag(system_t *sys, uint8_t reg, uint32_t operand) {
 static void op_esex(system_t *sys, uint8_t reg, uint32_t operand) {
     (void)reg; (void)operand;
     /* A checked read: mem_read32_acr returned all-ones for a missing page without raising the interrupt. */
-    uint32_t phys = mmu_translate_check(sys, sys->cpu.TOS);
+    uint32_t phys = mmu_translate_check(sys, sys->cpu->TOS);
     if (phys == ~0u) return;             /* no escape-exit flag, no jump */
     uint32_t w = mem_read32_phys(sys, phys);
     /* TOS was advanced by 4 here, with the note "the word is popped".  That is both
@@ -4242,10 +4195,10 @@ static void op_esex(system_t *sys, uint8_t reg, uint32_t operand) {
      * tree, so 'decremented by 1 word' is SF -= 4 -- consistent with
      * store_advance_frame_if_top_of_stack(), which adds words * 4".  The helper adds
      * `words`; it was the only evidence offered, and it says the opposite. */
-    sys->cpu.SF      = sys->cpu.SF - 4;                /* 6.10: "by 1 word" */
-    sys->cpu.PSR    |= PSR_D;                          /* escape-exit flag, bit 12 */
-    sys->cpu.PC      = w & 0x7FFFFFFFu;                /* bits 0-30; bit 31 ignored */
-    sys->cpu.pc_written = true;
+    sys->cpu->SF      = sys->cpu->SF - 4;                /* 6.10: "by 1 word" */
+    sys->cpu->PSR    |= PSR_D;                          /* escape-exit flag, bit 12 */
+    sys->cpu->PC      = w & 0x7FFFFFFFu;                /* bits 0-30; bit 31 ignored */
+    sys->cpu->pc_written = true;
     (void)scu1_state;
     sys->master_beats += 2;
 }
@@ -4291,7 +4244,7 @@ static uint32_t cpu_current_insn_len(const system_t *sys);
  * added. */
 static void cpu_call_program_error(system_t *sys, const char *what) {
     fprintf(stderr, "[CPU] %s -- program error\n", what);
-    cpu_raise_trap(sys, VECT_PROGRAM_TRAP, sys->cpu.PC);
+    cpu_raise_trap(sys, VECT_PROGRAM_TRAP, sys->cpu->PC);
 }
 
 /* System Call (PSD 2.5.1 5.3.15 and figure 5).  CALL through a type 3 subtype 35 descriptor (X'E3'<<24 | i, j) enters
@@ -4328,7 +4281,7 @@ static bool cpu_system_call(system_t *sys, uint32_t desc0, uint32_t j, uint32_t 
         /* K is the MAXIMUM ACR of a permitted caller (5.3.15).  Figure 5 step 8 reads "current ACR is not less than
          * K", which contradicts it and would refuse every user ring; 5.3.15 is followed. */
         if (!(e[0] & 0x80000000u) || (uint32_t)cpu_get_acr(sys) > ((e[0] >> 20) & 0xFu)) why = "access key";
-        else if (((sys->cpu.SF - sys->cpu.LNB) >> 2) < (e[1] >> 24)) why = "too few stacked parameters";
+        else if (((sys->cpu->SF - sys->cpu->LNB) >> 2) < (e[1] >> 24)) why = "too few stacked parameters";
     }
     uint32_t target = 0;
     if (!why) {
@@ -4346,18 +4299,18 @@ static bool cpu_system_call(system_t *sys, uint32_t desc0, uint32_t j, uint32_t 
     uint32_t newpsr;
     if (why) {                               /* step 16: the exception routine named by the IST entry */
         fprintf(stderr, "[CPU] system call %u,%u refused: %s\n", i, j, why);
-        sys->cpu.DR = desc0; sys->cpu.DR_HI = j;
+        sys->cpu->DR = desc0; sys->cpu->DR_HI = j;
         newpsr = mem_read32_phys(sys, ist + 4u);
         target = mem_read32_phys(sys, ist + 8u);
     } else {
         mem_write32_xlated(sys, e0_phys, (e[0] & 0xFFF00000u) | ((e[0] + 1u) & 0x000FFFFFu));
         newpsr = e[1];
-        sys->cpu.DR = e[2]; sys->cpu.DR_HI = e[3];
+        sys->cpu->DR = e[2]; sys->cpu->DR_HI = e[3];
     }
-    sys->cpu.PSR = (sys->cpu.PSR & ~0x00FFFFFCu) | (newpsr & 0x00FFFFFCu);
-    sys->cpu.cc = (uint8_t)((sys->cpu.PSR >> PSR_CC_SHIFT) & PSR_CC_MASK);
-    sys->cpu.PC = target;
-    sys->cpu.pc_written = true;
+    sys->cpu->PSR = (sys->cpu->PSR & ~0x00FFFFFCu) | (newpsr & 0x00FFFFFCu);
+    sys->cpu->cc = (uint8_t)((sys->cpu->PSR >> PSR_CC_SHIFT) & PSR_CC_MASK);
+    sys->cpu->PC = target;
+    sys->cpu->pc_written = true;
     sys->master_beats += 4;
     return true;
 }
@@ -4365,15 +4318,15 @@ static bool cpu_system_call(system_t *sys, uint32_t desc0, uint32_t j, uint32_t 
 static void op_call(system_t *sys, uint8_t reg, uint32_t operand) {
     (void)reg;
     /* PC + insn_len, not a constant +4: 6.8 stacks the UPDATED PC, and a 16-bit CALL is two bytes. */
-    uint32_t link = sys->cpu.PC + cpu_current_insn_len(sys);
-    if ((sys->cpu.SF & 0x3FFFFu) <= (sys->cpu.LNB & 0x3FFFFu) + 8u) {
+    uint32_t link = sys->cpu->PC + cpu_current_insn_len(sys);
+    if ((sys->cpu->SF & 0x3FFFFu) <= (sys->cpu->LNB & 0x3FFFFu) + 8u) {
         cpu_call_program_error(sys, "CALL with SF <= LNB + 2: the link descriptor has nowhere to go (6.8)");
         return;
     }
-    uint32_t w1 = 0xE1000000u | (sys->cpu.PSR & 0x00FFFF0Fu) | 0x10u;
-    uint32_t p1 = mmu_translate_write(sys, sys->cpu.LNB + 4u);
+    uint32_t w1 = 0xE1000000u | (sys->cpu->PSR & 0x00FFFF0Fu) | 0x10u;
+    uint32_t p1 = mmu_translate_write(sys, sys->cpu->LNB + 4u);
     if (p1 == ~0u) return;
-    uint32_t p2 = mmu_translate_write(sys, sys->cpu.LNB + 8u);
+    uint32_t p2 = mmu_translate_write(sys, sys->cpu->LNB + 8u);
     if (p2 == ~0u) return;
     uint32_t target;
     /* The operand names the target procedure's DESCRIPTOR (Order Code CALL: "a copy of the access
@@ -4384,19 +4337,19 @@ static void op_call(system_t *sys, uint8_t reg, uint32_t operand) {
      * resolves to the definer's GLA entry -- entered data. */
     bool call_code_desc = false, call_indirect = false;
     uint32_t callee_w0 = 0, callee_w1 = 0, callee_addr = 0;
-    if (sys->cpu.insn_form == ADDR_LITERAL || sys->cpu.insn_form == ADDR_UNASSIGNED)
-        target = sys->cpu.PC + jump_rel_bytes(sys);
+    if (sys->cpu->insn_form == ADDR_LITERAL || sys->cpu->insn_form == ADDR_UNASSIGNED)
+        target = sys->cpu->PC + jump_rel_bytes(sys);
     else {
         uint32_t desc_at = insn_operand_addr(sys, operand);
         /* Indirect form: the decoder has left the descriptor from store in DR and would now follow its address.  A
          * System Call descriptor is the target itself (its second word is the entry number j, not an address). */
-        const bool via_desc = sys->cpu.insn_form == ADDR_B_INDIRECT ||        /* `CALL (DR)` */
-                              sys->cpu.insn_form == ADDR_CTB_INDIRECT || sys->cpu.insn_form == ADDR_CTB_INDIRECT_B ||
-                              sys->cpu.insn_form == ADDR_LNB_INDIRECT || sys->cpu.insn_form == ADDR_LNB_INDIRECT_B ||
-                              sys->cpu.insn_form == ADDR_XNB_INDIRECT || sys->cpu.insn_form == ADDR_XNB_INDIRECT_B ||
-                              sys->cpu.insn_form == ADDR_ILN;
-        if (via_desc && (sys->cpu.DR >> 24) == 0xE3u) {
-            cpu_system_call(sys, sys->cpu.DR, sys->cpu.DR_HI, p1, p2, w1, link);
+        const bool via_desc = sys->cpu->insn_form == ADDR_B_INDIRECT ||        /* `CALL (DR)` */
+                              sys->cpu->insn_form == ADDR_CTB_INDIRECT || sys->cpu->insn_form == ADDR_CTB_INDIRECT_B ||
+                              sys->cpu->insn_form == ADDR_LNB_INDIRECT || sys->cpu->insn_form == ADDR_LNB_INDIRECT_B ||
+                              sys->cpu->insn_form == ADDR_XNB_INDIRECT || sys->cpu->insn_form == ADDR_XNB_INDIRECT_B ||
+                              sys->cpu->insn_form == ADDR_ILN;
+        if (via_desc && (sys->cpu->DR >> 24) == 0xE3u) {
+            cpu_system_call(sys, sys->cpu->DR, sys->cpu->DR_HI, p1, p2, w1, link);
             return;
         }
         uint32_t q0 = mmu_translate_check(sys, desc_at);
@@ -4410,11 +4363,11 @@ static void op_call(system_t *sys, uint8_t reg, uint32_t operand) {
         callee_addr = desc_at;
         /* `CALL (DR)` is indirect too: the subsystem's ENTER does LD of a command's descriptor-descriptor and
          * CALL (DR), and the command's entry sequence finds its GLA from the address left in DR. */
-        call_indirect = (sys->cpu.insn_form == ADDR_B_INDIRECT ||
-                         sys->cpu.insn_form == ADDR_CTB_INDIRECT || sys->cpu.insn_form == ADDR_CTB_INDIRECT_B ||
-                         sys->cpu.insn_form == ADDR_LNB_INDIRECT || sys->cpu.insn_form == ADDR_LNB_INDIRECT_B ||
-                         sys->cpu.insn_form == ADDR_XNB_INDIRECT || sys->cpu.insn_form == ADDR_XNB_INDIRECT_B ||
-                         sys->cpu.insn_form == ADDR_ILN);
+        call_indirect = (sys->cpu->insn_form == ADDR_B_INDIRECT ||
+                         sys->cpu->insn_form == ADDR_CTB_INDIRECT || sys->cpu->insn_form == ADDR_CTB_INDIRECT_B ||
+                         sys->cpu->insn_form == ADDR_LNB_INDIRECT || sys->cpu->insn_form == ADDR_LNB_INDIRECT_B ||
+                         sys->cpu->insn_form == ADDR_XNB_INDIRECT || sys->cpu->insn_form == ADDR_XNB_INDIRECT_B ||
+                         sys->cpu->insn_form == ADDR_ILN);
         target = call_code_desc ? callee_w1 : desc_at;
     }
     if ((callee_w0 >> 24) == 0xE3u) {            /* type 3 subtype 35: callee_w0 is 0 for a PC-relative CALL */
@@ -4429,38 +4382,38 @@ static void op_call(system_t *sys, uint8_t reg, uint32_t operand) {
      * imp8004 relies on this: it plants no DR reload before an internal call, yet the callee's
      * RDISPLAY saves DR at LNB+12 and LCTs its CTB from it (and the MV before the call has used
      * DR as the destination descriptor). */
-    if (sys->cpu.insn_form == ADDR_LITERAL || sys->cpu.insn_form == ADDR_UNASSIGNED)
-        sys->cpu.DR_HI = sys->cpu.CTB;
+    if (sys->cpu->insn_form == ADDR_LITERAL || sys->cpu->insn_form == ADDR_UNASSIGNED)
+        sys->cpu->DR_HI = sys->cpu->CTB;
     else if (call_code_desc) {
         /* DR gets the target's ACCESS descriptor.  For an indirect operand that is the descriptor
          * held in store (type 2, X'B1000000', whose address names the definer's GLA block -- the
          * PLT the callee's CTB is taken from, RDISPLAY/LCT); its address is `callee_addr`.  The
          * code entry is the code descriptor found at that address, so PC took its address word. */
         if (call_indirect) {
-            sys->cpu.DR    = 0xB1000000u;
-            sys->cpu.DR_HI = callee_addr;
+            sys->cpu->DR    = 0xB1000000u;
+            sys->cpu->DR_HI = callee_addr;
         } else {
-            sys->cpu.DR    = callee_w0;
-            sys->cpu.DR_HI = callee_w1;
+            sys->cpu->DR    = callee_w0;
+            sys->cpu->DR_HI = callee_w1;
         }
     }
-    sys->cpu.PC = target;
+    sys->cpu->PC = target;
     sys->master_beats += 4;
-    sys->cpu.pc_written = true;
+    sys->cpu->pc_written = true;
     (void)scu1_state;
 }
 static void op_exit(system_t *sys, uint8_t reg, uint32_t operand) {
     (void)reg; (void)operand;
-    if ((sys->cpu.SF & 0x3FFFFu) <= (sys->cpu.LNB & 0x3FFFFu) + 8u) {
+    if ((sys->cpu->SF & 0x3FFFFu) <= (sys->cpu->LNB & 0x3FFFFu) + 8u) {
         cpu_call_program_error(sys, "EXIT with SF <= LNB + 2: there is no link descriptor (6.9)");
         return;
     }
     /* Word 0 is read last but can lie on a different page from words 1 and 2: check it before changing anything,
      * so a fault leaves the EXIT restartable. */
-    if (mmu_translate_check(sys, sys->cpu.LNB) == ~0u) return;
-    uint32_t p1 = mmu_translate_check(sys, sys->cpu.LNB + 4u);
+    if (mmu_translate_check(sys, sys->cpu->LNB) == ~0u) return;
+    uint32_t p1 = mmu_translate_check(sys, sys->cpu->LNB + 4u);
     if (p1 == ~0u) return;
-    uint32_t p2 = mmu_translate_check(sys, sys->cpu.LNB + 8u);
+    uint32_t p2 = mmu_translate_check(sys, sys->cpu->LNB + 8u);
     if (p2 == ~0u) return;
     uint32_t w1 = mem_read32_phys(sys, p1);
     uint32_t w2 = mem_read32_phys(sys, p2);
@@ -4471,17 +4424,17 @@ static void op_exit(system_t *sys, uint8_t reg, uint32_t operand) {
     if (type == 0xE3u) {
         const uint32_t ist = cpu_ist_entry_phys(sys, INT_CLASS_SYSTEM_CALL);
         if (ist == ~0u) { cpu_call_program_error(sys, "EXIT through a system call link with no IST entry for class 8"); return; }
-        sys->cpu.DR = w1;
-        sys->cpu.DR_HI = w2;
-        sys->cpu.PSR = (sys->cpu.PSR & ~0x00FFFFFCu) | (mem_read32_phys(sys, ist + 4u) & 0x00FFFFFCu);
-        sys->cpu.cc = (uint8_t)((sys->cpu.PSR >> PSR_CC_SHIFT) & PSR_CC_MASK);
-        sys->cpu.PC = mem_read32_phys(sys, ist + 8u);
-        sys->cpu.pc_written = true;
+        sys->cpu->DR = w1;
+        sys->cpu->DR_HI = w2;
+        sys->cpu->PSR = (sys->cpu->PSR & ~0x00FFFFFCu) | (mem_read32_phys(sys, ist + 4u) & 0x00FFFFFCu);
+        sys->cpu->cc = (uint8_t)((sys->cpu->PSR >> PSR_CC_SHIFT) & PSR_CC_MASK);
+        sys->cpu->PC = mem_read32_phys(sys, ist + 8u);
+        sys->cpu->pc_written = true;
         sys->master_beats += 4;
         return;
     }
     if (type != 0xE1u && type != 0xE0u) {
-        fprintf(stderr, "[CPU] EXIT link at LNB=%08X: w1=%08X w2=%08X PC=%08X\n", sys->cpu.LNB, w1, w2, sys->cpu.PC);
+        fprintf(stderr, "[CPU] EXIT link at LNB=%08X: w1=%08X w2=%08X PC=%08X\n", sys->cpu->LNB, w1, w2, sys->cpu->PC);
         cpu_call_program_error(sys, "EXIT: the link descriptor is not of Code type (system call and escape "
                                     "links are not modelled)");
         return;
@@ -4492,13 +4445,13 @@ static void op_exit(system_t *sys, uint8_t reg, uint32_t operand) {
         return;
     }
     uint32_t new_priv = (w1 >> PSR_PRIV_SHIFT) & 1u;
-    if (new_priv > ((sys->cpu.PSR >> PSR_PRIV_SHIFT) & 1u)) {
+    if (new_priv > ((sys->cpu->PSR >> PSR_PRIV_SHIFT) & 1u)) {
         cpu_call_program_error(sys, "EXIT: the link would raise PRIV (6.9)");
         return;
     }
     /* The operand is a 7-bit literal: bit 25 = 1<<6 selects PM, 26 CC, 27 ACS, 28 D, 29 OV. */
-    uint32_t opn = sys->cpu.insn_n;
-    uint32_t psr = sys->cpu.PSR;
+    uint32_t opn = sys->cpu->insn_n;
+    uint32_t psr = sys->cpu->PSR;
     psr = (psr & ~(PSR_ACR_MASK << PSR_ACR_SHIFT)) | (new_acr << PSR_ACR_SHIFT);
     psr = (psr & ~PSR_PRIV) | (new_priv << PSR_PRIV_SHIFT);
     psr = (psr & ~PSR_EMULATE) | (w1 & PSR_EMULATE);                       /* E always */
@@ -4511,22 +4464,22 @@ static void op_exit(system_t *sys, uint8_t reg, uint32_t operand) {
     }
     if (opn & 0x08u) psr = (psr & ~PSR_D)  | (w1 & PSR_D);
     if (opn & 0x04u) psr = (psr & ~PSR_OV) | (w1 & PSR_OV);
-    sys->cpu.PSR = psr;
-    sys->cpu.cc = (uint8_t)((sys->cpu.PSR >> PSR_CC_SHIFT) & PSR_CC_MASK);   /* the PSR was loaded whole: refresh the cached CC */
+    sys->cpu->PSR = psr;
+    sys->cpu->cc = (uint8_t)((sys->cpu->PSR >> PSR_CC_SHIFT) & PSR_CC_MASK);   /* the PSR was loaded whole: refresh the cached CC */
     /* The stack back to its status quo. */
-    uint32_t newsf = sys->cpu.LNB;
-    sys->cpu.SF = newsf;
+    uint32_t newsf = sys->cpu->LNB;
+    sys->cpu->SF = newsf;
     uint32_t dphys = mmu_translate_check(sys, newsf);
     if (dphys != ~0u) {
         uint32_t d = mem_read32_phys(sys, dphys);
-        if (((d >> 18) & 0x3FFFu) == (sys->cpu.SSN & CPU_SSN_FIELD_MASK) &&
+        if (((d >> 18) & 0x3FFFu) == (sys->cpu->SSN & CPU_SSN_FIELD_MASK) &&
             (d & 0x3FFFCu) < (newsf & 0x3FFFFu)) {
-            sys->cpu.LNB = (sys->cpu.LNB >= 0x40000u) ? (d & ~3u) : (d & 0x3FFFCu);
+            sys->cpu->LNB = (sys->cpu->LNB >= 0x40000u) ? (d & ~3u) : (d & 0x3FFFCu);
         }
-        if (d & 1u) sys->cpu.SF -= 4;                                      /* collapse */
+        if (d & 1u) sys->cpu->SF -= 4;                                      /* collapse */
     }
-    sys->cpu.PC = w2;
-    sys->cpu.pc_written = true;
+    sys->cpu->PC = w2;
+    sys->cpu->pc_written = true;
     sys->master_beats += 2;
     (void)scu1_state;
 }
@@ -4541,17 +4494,17 @@ static void op_exit(system_t *sys, uint8_t reg, uint32_t operand) {
  * descriptor in store, (PC+N) as a byte address), so they overwrite PC. */
 static void op_j(system_t *sys, uint8_t reg, uint32_t operand) {
     (void)reg;
-    if (sys->cpu.insn_form == ADDR_TOS) {
-        uint32_t phys = mmu_translate_check(sys, sys->cpu.TOS);
+    if (sys->cpu->insn_form == ADDR_TOS) {
+        uint32_t phys = mmu_translate_check(sys, sys->cpu->TOS);
         if (phys != ~0u)
-            sys->cpu.PC = mem_read32_phys(sys, phys);
-        sys->cpu.SF -= 4;   /* J.T pops the frame */
-    } else if (sys->cpu.insn_form == ADDR_LITERAL ||
-        sys->cpu.insn_form == ADDR_UNASSIGNED)
-        sys->cpu.PC = sys->cpu.PC + jump_rel_bytes(sys);
+            sys->cpu->PC = mem_read32_phys(sys, phys);
+        sys->cpu->SF -= 4;   /* J.T pops the frame */
+    } else if (sys->cpu->insn_form == ADDR_LITERAL ||
+        sys->cpu->insn_form == ADDR_UNASSIGNED)
+        sys->cpu->PC = sys->cpu->PC + jump_rel_bytes(sys);
     else
-        sys->cpu.PC = insn_operand_addr(sys, operand);
-    sys->cpu.pc_written = true;
+        sys->cpu->PC = insn_operand_addr(sys, operand);
+    sys->cpu->pc_written = true;
     (void)scu1_state;
 }
 /* DEBJ (24) -- SFL.md 6.5: "Decrement B & jump if non-zero", effect
@@ -4576,16 +4529,16 @@ static void op_j(system_t *sys, uint8_t reg, uint32_t operand) {
  *      other jump, not an absolute address. */
 static void op_debj(system_t *sys, uint8_t reg, uint32_t operand) {
     (void)reg;
-    sys->cpu.B--;
+    sys->cpu->B--;
     sys->master_beats += 4;
     /* B' == 0 is the only not-taken case: fall through, and do NOT claim PC. */
-    if (sys->cpu.B == 0) return;
-    if (sys->cpu.insn_form == ADDR_LITERAL ||
-        sys->cpu.insn_form == ADDR_UNASSIGNED)
-        sys->cpu.PC = sys->cpu.PC + jump_rel_bytes(sys);
+    if (sys->cpu->B == 0) return;
+    if (sys->cpu->insn_form == ADDR_LITERAL ||
+        sys->cpu->insn_form == ADDR_UNASSIGNED)
+        sys->cpu->PC = sys->cpu->PC + jump_rel_bytes(sys);
     else
-        sys->cpu.PC = insn_operand_addr(sys, operand);
-    sys->cpu.pc_written = true;
+        sys->cpu->PC = insn_operand_addr(sys, operand);
+    sys->cpu->pc_written = true;
     (void)scu1_state;
 }
 /* JCC / JAT / JAF.  The 4-bit mask selects which settings of the 2-bit CC cause
@@ -4621,23 +4574,23 @@ static inline bool jcc_selected(uint32_t mask, uint8_t cc) {
  * distinction is noted in SFL.md 18.1f as not yet modelled. */
 static bool jat_test(system_t *sys, uint32_t mask)
 {
-    int32_t acc = (int32_t)(uint32_t)sys->cpu.ACC;
+    int32_t acc = (int32_t)(uint32_t)sys->cpu->ACC;
     /* The test is on the whole accumulator, whatever its size.  `%IF LONGINT#0` is `LSD x; JAT 0`: the
      * 64-bit value is ACC (most significant word) and ACC_HI, and a long that is non-zero only in its
      * low word was seen as zero (LOAD SUP's `%IF PAGIT#0` with PAGIT=4 skipped its page-table fill). */
     const uint8_t acs = cpu_get_acs(sys);
-    const bool all_zero = sys->cpu.ACC == 0 && (acs < 2 || sys->cpu.ACC_HI == 0) &&
-                          (acs < 3 || (sys->cpu.ACC_Q2 == 0 && sys->cpu.ACC_Q3 == 0));
+    const bool all_zero = sys->cpu->ACC == 0 && (acs < 2 || sys->cpu->ACC_HI == 0) &&
+                          (acs < 3 || (sys->cpu->ACC_Q2 == 0 && sys->cpu->ACC_Q3 == 0));
     switch (mask & 0xF) {
         case 0x0: case 0x4: case 0x8: return all_zero;           /* ACC = 0 */
         case 0x1: case 0x5: case 0x9: return acc >= 0 && !all_zero;  /* ACC > 0 */
         case 0x2: case 0x6: case 0xA: return acc < 0;           /* ACC < 0 */
         case 0x3: case 0x7:          return false;              /* Undefined */
-        case 0xB: return DESC_BOUND(sys->cpu.DR) == 0;            /* DR length */
-        case 0xC: return sys->cpu.B == 0;                        /* B = 0 */
-        case 0xD: return (int32_t)sys->cpu.B > 0;                /* B > 0 */
-        case 0xE: return (int32_t)sys->cpu.B < 0;                /* B < 0 */
-        case 0xF: return (sys->cpu.PSR & PSR_OV) != 0;           /* OV set */
+        case 0xB: return DESC_BOUND(sys->cpu->DR) == 0;            /* DR length */
+        case 0xC: return sys->cpu->B == 0;                        /* B = 0 */
+        case 0xD: return (int32_t)sys->cpu->B > 0;                /* B > 0 */
+        case 0xE: return (int32_t)sys->cpu->B < 0;                /* B < 0 */
+        case 0xF: return (sys->cpu->PSR & PSR_OV) != 0;           /* OV set */
         default:  return false;
     }
 }
@@ -4650,28 +4603,28 @@ static void op_jcc(system_t *sys, uint8_t reg, uint32_t operand) {
      * in cpu_step, tells the two cases apart: k" = 0 is the relative form, N
      * a signed half-word count added to PC (PSD 6.3.2 note (vi)); any other
      * k" carries an absolute code address, which overwrites PC. */
-    if (!jcc_selected(sys->cpu.insn_mask, sys->cpu.cc)) return;
-    if (sys->cpu.insn_kdouble == 0)
-        sys->cpu.PC = sys->cpu.PC + jump_rel_bytes(sys);
+    if (!jcc_selected(sys->cpu->insn_mask, sys->cpu->cc)) return;
+    if (sys->cpu->insn_kdouble == 0)
+        sys->cpu->PC = sys->cpu->PC + jump_rel_bytes(sys);
     else
-        sys->cpu.PC = sys->cpu.insn_n;
-    sys->cpu.pc_written = true;
+        sys->cpu->PC = sys->cpu->insn_n;
+    sys->cpu->pc_written = true;
     (void)scu1_state;
 }
 static void op_jat(system_t *sys, uint8_t reg, uint32_t operand) {
     (void)reg; (void)operand;
-    if (!jat_test(sys, sys->cpu.insn_mask)) return;
-    if (sys->cpu.insn_kdouble == 0) sys->cpu.PC = sys->cpu.PC + jump_rel_bytes(sys);
-    else sys->cpu.PC = sys->cpu.insn_n;
-    sys->cpu.pc_written = true;
+    if (!jat_test(sys, sys->cpu->insn_mask)) return;
+    if (sys->cpu->insn_kdouble == 0) sys->cpu->PC = sys->cpu->PC + jump_rel_bytes(sys);
+    else sys->cpu->PC = sys->cpu->insn_n;
+    sys->cpu->pc_written = true;
     (void)scu1_state;
 }
 static void op_jaf(system_t *sys, uint8_t reg, uint32_t operand) {
     (void)reg; (void)operand;
-    if (jat_test(sys, sys->cpu.insn_mask)) return;
-    if (sys->cpu.insn_kdouble == 0) sys->cpu.PC = sys->cpu.PC + jump_rel_bytes(sys);
-    else sys->cpu.PC = sys->cpu.insn_n;
-    sys->cpu.pc_written = true;
+    if (jat_test(sys, sys->cpu->insn_mask)) return;
+    if (sys->cpu->insn_kdouble == 0) sys->cpu->PC = sys->cpu->PC + jump_rel_bytes(sys);
+    else sys->cpu->PC = sys->cpu->insn_n;
+    sys->cpu->pc_written = true;
     (void)scu1_state;
 }
 /* JLK (1C) -- SFL.md 11.4: "JLK | 1C | P | 6.2 | Jump & link | TOS' = PC,
@@ -4759,15 +4712,15 @@ static void op_jlk(system_t *sys, uint8_t reg, uint32_t operand) {
      *    one of the functions the oracle plants in the 16-bit form when the
      *    displacement fits, and the manual itself lists 16-bit forms, so the
      *    link has to be the instruction's own length. */
-    uint32_t link = sys->cpu.PC + cpu_current_insn_len(sys);  /* return address */
+    uint32_t link = sys->cpu->PC + cpu_current_insn_len(sys);  /* return address */
     /* 6.2: the link is stacked -- written at SF, which then rises by one word.  If the operand
      * was the top-of-stack item cpu_step has already popped it, so the link takes its place:
      * "the updated PC and the operand are effectively swapped". */
     /* A top-of-stack operand is the CONTENTS of the item (the jump goes where the item says), and
      * it has to be read before the link overwrites its slot. */
     uint32_t tos_target = 0;
-    if (sys->cpu.insn_form == ADDR_TOS) {
-        uint32_t tphys = mmu_translate_check(sys, sys->cpu.insn_addr);
+    if (sys->cpu->insn_form == ADDR_TOS) {
+        uint32_t tphys = mmu_translate_check(sys, sys->cpu->insn_addr);
         if (tphys == ~0u) return;
         tos_target = mem_read32_phys(sys, tphys);
     }
@@ -4775,17 +4728,17 @@ static void op_jlk(system_t *sys, uint8_t reg, uint32_t operand) {
     /* The push faulted: the handler owns PC and SF now.  Jumping here added JLK's displacement to the handler's
      * entry address (EMAS2's local controller was entered 0x6A2 bytes past VSERRI). */
     if (g_trap_seq != g_insn_trap_seq0) return;
-    sys->cpu.SF += 4;
-    if (sys->cpu.insn_form == ADDR_TOS)
-        sys->cpu.PC = tos_target;
-    else if (sys->cpu.insn_form == ADDR_LITERAL ||
-        sys->cpu.insn_form == ADDR_UNASSIGNED)
-        sys->cpu.PC = sys->cpu.PC + jump_rel_bytes(sys);
+    sys->cpu->SF += 4;
+    if (sys->cpu->insn_form == ADDR_TOS)
+        sys->cpu->PC = tos_target;
+    else if (sys->cpu->insn_form == ADDR_LITERAL ||
+        sys->cpu->insn_form == ADDR_UNASSIGNED)
+        sys->cpu->PC = sys->cpu->PC + jump_rel_bytes(sys);
     else
-        sys->cpu.PC = insn_operand_addr(sys, operand);
+        sys->cpu->PC = insn_operand_addr(sys, operand);
     /* CC unaltered: 6.2 says so, and nothing here writes it. */
     sys->master_beats += 2;
-    sys->cpu.pc_written = true;
+    sys->cpu->pc_written = true;
     (void)scu1_state;
 }
 /* Leave the nested-trap region: one frame has been popped.
@@ -4805,7 +4758,7 @@ static void op_jlk(system_t *sys, uint8_t reg, uint32_t operand) {
  * the bound. */
 static void cpu_pop_trap_frame(system_t *sys)
 {
-    if (sys->cpu.trap_depth > 0) sys->cpu.trap_depth--;
+    if (sys->cpu->trap_depth > 0) sys->cpu->trap_depth--;
 }
 
 static void op_iret(system_t *sys, uint8_t reg, uint32_t operand) {
@@ -4813,7 +4766,7 @@ static void op_iret(system_t *sys, uint8_t reg, uint32_t operand) {
     (void)reg; (void)operand;
     /* The frame is the top of the system stack: cpu_push_trap_frame() popped
      * the pointer before writing, so push and pop are exact inverses. */
-    uint32_t sp = sys->cpu.system_stack_ptr;
+    uint32_t sp = sys->cpu->system_stack_ptr;
     if (sp + TRAP_FRAME_SIZE > SYSTEM_STACK_TOP) {
         printf("[OCP] IRET with no trap frame on the kernel stack (SP 0x%08X)\n", sp);
         return;
@@ -4844,12 +4797,12 @@ static void op_iret(system_t *sys, uint8_t reg, uint32_t operand) {
     uint8_t  saved_acr = (uint8_t)(ssr_acr & ACR_RING_MASK);
     uint32_t saved_sp  = mem_read32_phys(sys, sp_phys + TRAP_OFFSET_USER_SP);
 
-    sys->cpu.PC     = mem_read32_phys(sys, sp_phys + TRAP_OFFSET_SAVED_PC);
+    sys->cpu->PC     = mem_read32_phys(sys, sp_phys + TRAP_OFFSET_SAVED_PC);
     /* IRET restores PC, so the dispatcher must not also advance it.  It used to
      * be advanced anyway, so a return landed on the instruction AFTER the one
      * it returned to -- three checks in tests/mmu_tlb_test.c caught that when the
      * pc_written flag was introduced. */
-    sys->cpu.pc_written = true;
+    sys->cpu->pc_written = true;
     (void)scu1_state;
     /* All 32 bits, from the frame's own PSR word.
      *
@@ -4858,7 +4811,7 @@ static void op_iret(system_t *sys, uint8_t reg, uint32_t operand) {
      * cast dropped bits 16-31 of the PSR, and the shift that had produced them
      * had already dropped them at save time.  What survived was only PSR bits
      * 0-15 -- the ACR, the D/OV/emulate flags -- so a round trip reset the
-     * condition code to 0 (leaving sys->cpu.cc holding the trap-time value, the
+     * condition code to 0 (leaving sys->cpu->cc holding the trap-time value, the
      * divergence cpu_set_cc exists to prevent), cleared the program mask, and
      * set the accumulator size to 0, which SFL.md 10.4 defines as INVALID and
      * which op_load/op_luh/op_sl report as a program error.
@@ -4866,12 +4819,12 @@ static void op_iret(system_t *sys, uint8_t reg, uint32_t operand) {
      * ACC_SIZE is derived from ACS by cpu_set_acs, which nothing else calls on
      * this path, so it is refreshed here rather than left disagreeing with
      * cpu_get_acs(). */
-    sys->cpu.PSR      = mem_read32_phys(sys, sp_phys + TRAP_OFFSET_PSR);
-    sys->cpu.ACC_SIZE = cpu_acc_size_bytes(sys);
-    sys->cpu.ACC    = mem_read32_phys(sys, sp_phys + TRAP_OFFSET_ACC);
-    sys->cpu.B      = mem_read32_phys(sys, sp_phys + TRAP_OFFSET_B);
-    sys->cpu.DR     = mem_read32_phys(sys, sp_phys + TRAP_OFFSET_DR);
-    sys->cpu.LNB    = mem_read32_phys(sys, sp_phys + TRAP_OFFSET_PREV_LNB);
+    sys->cpu->PSR      = mem_read32_phys(sys, sp_phys + TRAP_OFFSET_PSR);
+    sys->cpu->ACC_SIZE = cpu_acc_size_bytes(sys);
+    sys->cpu->ACC    = mem_read32_phys(sys, sp_phys + TRAP_OFFSET_ACC);
+    sys->cpu->B      = mem_read32_phys(sys, sp_phys + TRAP_OFFSET_B);
+    sys->cpu->DR     = mem_read32_phys(sys, sp_phys + TRAP_OFFSET_DR);
+    sys->cpu->LNB    = mem_read32_phys(sys, sp_phys + TRAP_OFFSET_PREV_LNB);
     /* SF comes back from the frame, from its own word.  It used to be set to LNB
      * ("Restore SF to match restored LNB"), on the reasoning that the two unwind
      * together.  They do not: SFL.md 10.6 restriction 1 is that "SF must always be
@@ -4879,15 +4832,15 @@ static void op_iret(system_t *sys, uint8_t reg, uint32_t operand) {
      * top-of-stack access outside it.  A trap taken with SF above LNB restored a
      * frame whose two pointers were equal, and the pre-trap SF -- a stack pointer
      * into the middle of a frame -- was simply lost. */
-    sys->cpu.SF     = mem_read32_phys(sys, sp_phys + TRAP_OFFSET_SF);
-    sys->cpu.SP     = saved_sp;
+    sys->cpu->SF     = mem_read32_phys(sys, sp_phys + TRAP_OFFSET_SF);
+    sys->cpu->SP     = saved_sp;
 
     /* Drop back to the ring that raised the trap, last of all. */
     cpu_set_acr(sys, saved_acr);
 
-    sys->cpu.system_stack_ptr = sp + TRAP_FRAME_SIZE;
-    sys->cpu.PSR &= ~PSR_PLI;
-    sys->cpu.acr_fault_kind = ACR_FAULT_NONE;
+    sys->cpu->system_stack_ptr = sp + TRAP_FRAME_SIZE;
+    sys->cpu->PSR &= ~PSR_PLI;
+    sys->cpu->acr_fault_kind = ACR_FAULT_NONE;
     /* This frame no longer exists, so neither does one level of the nesting the
      * depth counter measures. */
     cpu_pop_trap_frame(sys);
@@ -4979,10 +4932,10 @@ static void op_icp(system_t *sys, uint8_t reg, uint32_t operand) {
     sys->master_beats += 2;
 }
 static void op_sub(system_t *sys, uint8_t reg, uint32_t operand) {
-    (void)reg; sys->cpu.ACC -= operand; update_psr_flags(sys, sys->cpu.ACC); sys->master_beats += 2;
+    (void)reg; sys->cpu->ACC -= operand; update_psr_flags(sys, sys->cpu->ACC); sys->master_beats += 2;
 }
 static void op_add(system_t *sys, uint8_t reg, uint32_t operand) {
-    (void)reg; sys->cpu.ACC += operand; update_psr_flags(sys, sys->cpu.ACC); sys->master_beats += 2;
+    (void)reg; sys->cpu->ACC += operand; update_psr_flags(sys, sys->cpu->ACC); sys->master_beats += 2;
 }
 
 
@@ -5033,8 +4986,8 @@ static void op_ucp(system_t *sys, uint8_t reg, uint32_t operand) {
     uint8_t acs = cpu_get_acs(sys);
     if (!int_acs_ok(sys, acs, 0xC6)) return;   /* 13.0: no 128-bit accumulator */
     uint64_t o;
-    if (sys->cpu.insn_form == ADDR_LITERAL ||
-        sys->cpu.insn_form == ADDR_UNASSIGNED) {
+    if (sys->cpu->insn_form == ADDR_LITERAL ||
+        sys->cpu->insn_form == ADDR_UNASSIGNED) {
         o = insn_n_unsigned(sys);
     } else if (!logical_operand_wide(sys, operand, acs, &o)) {
         return;
@@ -5089,7 +5042,7 @@ static void op_ush(system_t *sys, uint8_t reg, uint32_t operand) {
     if (cpu_get_acs(sys) == 3) {
         fprintf(stderr, "[CPU] USH C8 with ACS = 128: 9.26 assumes 32 or 64 bits and "
                 "lists 'ACS = 128 bits (see 12.9/13.0)' -- ACC unchanged\n");
-        cpu_raise_trap(sys, VECT_PROGRAM_TRAP, sys->cpu.PC);
+        cpu_raise_trap(sys, VECT_PROGRAM_TRAP, sys->cpu->PC);
         return;
     }
     uint32_t raw;
@@ -5100,12 +5053,12 @@ static void op_ush(system_t *sys, uint8_t reg, uint32_t operand) {
      * shifts.  This moved only `ACC` and left `ACC_HI` alone at EVERY width, and
      * `& 0x1Fu` capped the count at 31 where the field allows 63. */
     unsigned w = (cpu_get_acs(sys) == 2) ? 64u : 32u;
-    uint64_t v = (cpu_get_acs(sys) == 2) ? acc64_ms_get(sys) : (uint64_t)sys->cpu.ACC;
+    uint64_t v = (cpu_get_acs(sys) == 2) ? acc64_ms_get(sys) : (uint64_t)sys->cpu->ACC;
     /* A shift of at least the width shifts everything out; `v << n` is undefined in
      * C for n >= 64, so it is guarded rather than left to wrap. */
     uint64_t r = (n >= w) ? 0u : (i >= 0 ? (v << n) : (v >> n));
-    if (cpu_get_acs(sys) == 2) acc64_ms_put(sys, r); else sys->cpu.ACC = (uint32_t)r;
-    sys->cpu.PSR &= ~(uint32_t)PSR_OV;          /* "OV is cleared" */
+    if (cpu_get_acs(sys) == 2) acc64_ms_put(sys, r); else sys->cpu->ACC = (uint32_t)r;
+    sys->cpu->PSR &= ~(uint32_t)PSR_OV;          /* "OV is cleared" */
     sys->master_beats += 2;
 }
 
@@ -5214,7 +5167,7 @@ static void op_shs(system_t *sys, uint8_t reg, uint32_t operand)
     if (cpu_get_acs(sys) == 3) {
         fprintf(stderr, "[CPU] SHS CC with ACS = 128: 9.29 assumes 32 or 64 bits and "
                 "lists 'ACS = 128 bits (see 12.9/13.0)' -- ACC unchanged\n");
-        cpu_raise_trap(sys, VECT_PROGRAM_TRAP, sys->cpu.PC);
+        cpu_raise_trap(sys, VECT_PROGRAM_TRAP, sys->cpu->PC);
         return;
     }
     uint32_t raw;
@@ -5224,7 +5177,7 @@ static void op_shs(system_t *sys, uint8_t reg, uint32_t operand)
     /* Always 32 bits of shifting, whatever ACS says -- and a shift of at least 32
      * empties those 32 bits, because 9.29 inserts zeros and does not wrap. */
     /* the LEAST significant 32 bits: ACC at ACS 32, ACC_HI (the second word) at ACS 64 */
-    uint32_t *lsw = (cpu_get_acs(sys) == 2) ? &sys->cpu.ACC_HI : &sys->cpu.ACC;
+    uint32_t *lsw = (cpu_get_acs(sys) == 2) ? &sys->cpu->ACC_HI : &sys->cpu->ACC;
     uint32_t v = *lsw;
     *lsw = (n >= 32u) ? 0u
                   : (i >= 0 ? (uint32_t)(v << n) : (uint32_t)(v >> n));
@@ -5310,7 +5263,7 @@ static void op_ish(system_t *sys, uint8_t reg, uint32_t operand) {
     if (cpu_get_acs(sys) == 3) {
         fprintf(stderr, "[CPU] ISH E8 with ACS = 128: 9.15 assumes 32 or 64 bits and "
                 "lists 'ACS = 128 bits (see 12.9/13.0)' -- ACC unchanged\n");
-        cpu_raise_trap(sys, VECT_PROGRAM_TRAP, sys->cpu.PC);
+        cpu_raise_trap(sys, VECT_PROGRAM_TRAP, sys->cpu->PC);
         return;
     }
     uint32_t raw;
@@ -5332,7 +5285,7 @@ static void op_ish(system_t *sys, uint8_t reg, uint32_t operand) {
                               : ((int64_t)before < 0);
         uint64_t fill = (i < 0 && neg) ? ~(uint64_t)0 : 0u;
         dec_acc_put(sys, cpu_get_acs(sys), fill);
-        sys->cpu.PSR &= ~(uint32_t)PSR_OV;
+        sys->cpu->PSR &= ~(uint32_t)PSR_OV;
         cpu_set_cc(sys, (i < 0) ? ((before != 0u) ? 2u : 0u) : 3u);
         sys->master_beats += 4;
         return;
@@ -5352,15 +5305,15 @@ static void op_ish(system_t *sys, uint8_t reg, uint32_t operand) {
         uint64_t r = (w == 32u) ? (uint64_t)(uint32_t)((int32_t)(uint32_t)before >> n)
                                 : (uint64_t)((int64_t)before >> n);
         dec_acc_put(sys, cpu_get_acs(sys), r);
-        sys->cpu.PSR &= ~(uint32_t)PSR_OV;       /* "cleared by a rightward shift" */
+        sys->cpu->PSR &= ~(uint32_t)PSR_OV;       /* "cleared by a rightward shift" */
         cpu_set_cc(sys, lost == 0u ? 0u
                            : ((((lost >> (n - 1)) & 1u) != 0u) ? 2u : 1u));
     } else {
         dec_acc_put(sys, cpu_get_acs(sys), before << n);   /* zeros at the low end */
         /* Bit 0 changes during a leftward shift exactly when it started set and
          * at least one place is shifted. */
-        if ((before & 1u) && n) sys->cpu.PSR |= PSR_OV;
-        else                    sys->cpu.PSR &= ~(uint32_t)PSR_OV;
+        if ((before & 1u) && n) sys->cpu->PSR |= PSR_OV;
+        else                    sys->cpu->PSR &= ~(uint32_t)PSR_OV;
         cpu_set_cc(sys, 3u);
     }
     sys->master_beats += 4;
@@ -5402,7 +5355,7 @@ static void op_shz(system_t *sys, uint8_t reg, uint32_t operand)
     if (cpu_get_acs(sys) == 3) {
         fprintf(stderr, "[CPU] SHZ CE with ACS = 128: 9.30 assumes 32 or 64 bits -- "
                 "nothing written\n");
-        cpu_raise_trap(sys, VECT_PROGRAM_TRAP, sys->cpu.PC);
+        cpu_raise_trap(sys, VECT_PROGRAM_TRAP, sys->cpu->PC);
         return;
     }
     uint8_t  acs = cpu_get_acs(sys);
@@ -5421,8 +5374,8 @@ static void op_shz(system_t *sys, uint8_t reg, uint32_t operand)
     /* "stored as a 32 bit positive integer in the operand location" -- and `SHZ %B` (the supervisor's DISC/LC mask
      * scans: `*LSS_ASMASK; *SHZ_%B; *USH_1`) names the B REGISTER, not the store at address B (which was -1 after the
      * previous scan, so the fetch of a word at 0xFFFFFFFF took a virtual store fault inside the local controller). */
-    if (sys->cpu.insn_form == ADDR_B) {
-        sys->cpu.B = places;
+    if (sys->cpu->insn_form == ADDR_B) {
+        sys->cpu->B = places;
     } else {
         uint32_t phys = mmu_translate_write(sys, insn_operand_addr(sys, operand));
         if (phys != ~0u) mem_write32_xlated(sys, phys, places);
@@ -5453,7 +5406,7 @@ static void op_shz(system_t *sys, uint8_t reg, uint32_t operand)
  * The unsigned group (UAD USB URSB UCP) stays zero-extended: stboot1s's `UAD X'3E000'` is the witness. */
 static inline void bitop_literal_signed(system_t *sys, uint64_t *v)
 {
-    if ((sys->cpu.insn_form == ADDR_LITERAL || sys->cpu.insn_form == ADDR_UNASSIGNED) && !sys->cpu.insn_short)
+    if ((sys->cpu->insn_form == ADDR_LITERAL || sys->cpu->insn_form == ADDR_UNASSIGNED) && !sys->cpu->insn_short)
         *v = (uint64_t)(int64_t)literal_operand_signed(sys);
 }
 static void op_and(system_t *sys, uint8_t reg, uint32_t operand) {
@@ -5520,19 +5473,19 @@ static void op_irsb(system_t *sys, uint8_t reg, uint32_t operand) {
         uint64_t r = b - a;
         dec_acc_put(sys, acs, r);
         if (((b ^ a) & (b ^ r)) >> 63)
-            sys->cpu.PSR |= PSR_OV;
+            sys->cpu->PSR |= PSR_OV;
         else
-            sys->cpu.PSR &= ~(uint32_t)PSR_OV;
+            sys->cpu->PSR &= ~(uint32_t)PSR_OV;
         int64_t sr = (int64_t)r;
         cpu_set_cc(sys, (sr == 0) ? 0u : ((sr < 0) ? 1u : 2u));
     } else {
-        int64_t result = (int64_t)(int32_t)(uint32_t)raw - (int64_t)(int32_t)sys->cpu.ACC;
-        sys->cpu.ACC = (uint32_t)result;
+        int64_t result = (int64_t)(int32_t)(uint32_t)raw - (int64_t)(int32_t)sys->cpu->ACC;
+        sys->cpu->ACC = (uint32_t)result;
         if (result > (int64_t)INT32_MAX || result < (int64_t)INT32_MIN)
-            sys->cpu.PSR |= PSR_OV;
+            sys->cpu->PSR |= PSR_OV;
         else
-            sys->cpu.PSR &= ~(uint32_t)PSR_OV;
-        update_psr_flags(sys, sys->cpu.ACC);
+            sys->cpu->PSR &= ~(uint32_t)PSR_OV;
+        update_psr_flags(sys, sys->cpu->ACC);
     }
     sys->master_beats += 4;
 }
@@ -5572,14 +5525,14 @@ static void op_imy(system_t *sys, uint8_t reg, uint32_t operand) {
          * 2 gave 0. */
         int64_t p = (int64_t)dec_acc_get(sys, acs) * (int64_t)raw;
         dec_acc_put(sys, acs, (uint64_t)p);
-        sys->cpu.PSR &= ~(uint32_t)PSR_OV;              /* 64 bits always fit */
+        sys->cpu->PSR &= ~(uint32_t)PSR_OV;              /* 64 bits always fit */
     } else {
-        int64_t p = (int64_t)(int32_t)sys->cpu.ACC * (int64_t)(int32_t)(uint32_t)raw;
-        sys->cpu.ACC = (uint32_t)((int64_t)(int32_t)p); /* low 32 bits */
+        int64_t p = (int64_t)(int32_t)sys->cpu->ACC * (int64_t)(int32_t)(uint32_t)raw;
+        sys->cpu->ACC = (uint32_t)((int64_t)(int32_t)p); /* low 32 bits */
         if (p > (int64_t)INT32_MAX || p < (int64_t)INT32_MIN)
-            sys->cpu.PSR |= PSR_OV;                     /* "exceeds capacity" */
+            sys->cpu->PSR |= PSR_OV;                     /* "exceeds capacity" */
         else
-            sys->cpu.PSR &= ~(uint32_t)PSR_OV;
+            sys->cpu->PSR &= ~(uint32_t)PSR_OV;
     }
     sys->master_beats += 4;
 }
@@ -5611,7 +5564,7 @@ static void op_imyd(system_t *sys, uint8_t reg, uint32_t operand) {
     /* "Operand length: 32 bits" names ACS = 32, but IMYD is also reachable with the
      * accumulator already at 64 (op_lsd/op_slsd leave it there): the 32-bit value is
      * then the LEAST significant word, ACC_HI, as everywhere else a width shortens. */
-    uint64_t a = (cpu_get_acs(sys) == 2u) ? sys->cpu.ACC_HI : sys->cpu.ACC;
+    uint64_t a = (cpu_get_acs(sys) == 2u) ? sys->cpu->ACC_HI : sys->cpu->ACC;
     uint32_t b_raw;
     if (!arith_operand(sys, operand, &b_raw)) return;
     /* INTEGER multiply: both 32-bit operands are signed, so the 64-bit product is too (-1 * 1 = 0xFFFFFFFF_FFFFFFFF).
@@ -5620,8 +5573,8 @@ static void op_imyd(system_t *sys, uint8_t reg, uint32_t operand) {
     int64_t  sp = (int64_t)(int32_t)(uint32_t)a * (int64_t)(int32_t)b_raw;
     uint64_t b = (uint32_t)b_raw;
     uint64_t p = (uint64_t)sp;
-    sys->cpu.ACC     = (uint32_t)(p >> 32);
-    sys->cpu.ACC_HI  = (uint32_t)(p & 0xFFFFFFFFu);
+    sys->cpu->ACC     = (uint32_t)(p >> 32);
+    sys->cpu->ACC_HI  = (uint32_t)(p & 0xFFFFFFFFu);
     cpu_set_acs(sys, 2);
     /* CC from the signs of the ORIGINAL ACC and the operand, not from the low
      * word of the product (9.17, p123 sheet 9.22).  The distinction is not
@@ -5653,10 +5606,10 @@ static void op_imyd(system_t *sys, uint8_t reg, uint32_t operand) {
 /* A zero divisor: a program error unless masked, when the instruction does nothing. */
 static void zero_divide(system_t *sys, const char *name)
 {
-    if ((((sys->cpu.PSR >> PSR_PM_SHIFT) & PSR_PM_MASK) & PM_ZERO_DIVIDE) == 0u) {
-        fprintf(stderr, "[CPU] %s by zero at 0x%08X\n", name, sys->cpu.PC);
+    if ((((sys->cpu->PSR >> PSR_PM_SHIFT) & PSR_PM_MASK) & PM_ZERO_DIVIDE) == 0u) {
+        fprintf(stderr, "[CPU] %s by zero at 0x%08X\n", name, sys->cpu->PC);
         PE_NOTE(PE_ZERO_DIVIDE);
-        cpu_raise_trap(sys, VECT_PROGRAM_TRAP, sys->cpu.PC);
+        cpu_raise_trap(sys, VECT_PROGRAM_TRAP, sys->cpu->PC);
     }
     sys->master_beats += 4;
 }
@@ -5676,7 +5629,7 @@ static void op_idv(system_t *sys, uint8_t reg, uint32_t operand) {
         /* The most negative value divided by -1 overflows at the instruction's own
          * width; the hardware sets OV and leaves ACC alone.  Without this the C
          * division is undefined behaviour and gcc is entitled to do anything at all. */
-        sys->cpu.PSR |= PSR_OV;
+        sys->cpu->PSR |= PSR_OV;
     } else {
         dec_acc_put(sys, acs, (uint64_t)(n / d));
     }
@@ -5714,7 +5667,7 @@ static void op_irdv(system_t *sys, uint8_t reg, uint32_t operand) {
     int64_t d = arith_operand_sx(sys, acs, dec_acc_get(sys, acs));  /* the divisor */
     if (d == 0) { zero_divide(sys, "IRDV"); return; }
     if (d == -1 && (acs == 2 ? (n == INT64_MIN) : (n == INT32_MIN))) {
-        sys->cpu.PSR |= PSR_OV;            /* the one overflowing case, at ACS width */
+        sys->cpu->PSR |= PSR_OV;            /* the one overflowing case, at ACS width */
     } else {
         dec_acc_put(sys, acs, (uint64_t)(n / d));
     }
@@ -5789,7 +5742,7 @@ static void op_imdv(system_t *sys, uint8_t reg, uint32_t operand) {
         /* The one overflowing division, at the instruction's own width.  §9.18 states
          * the rule for the pair: overflow on -2^31 (or -2^63) / -1 leaves ACC unaltered
          * and sets OV. */
-        sys->cpu.PSR |= PSR_OV;
+        sys->cpu->PSR |= PSR_OV;
         q = n; rem = 0;
     } else {
         q = n / d;
@@ -5805,7 +5758,7 @@ static void op_imdv(system_t *sys, uint8_t reg, uint32_t operand) {
     } else {
         cpu_stack_put(sys, 0, (uint32_t)rem);         /* the remainder goes on the stack */
     }
-    sys->cpu.SF += acs * 4u;                          /* stacking it */
+    sys->cpu->SF += acs * 4u;                          /* stacking it */
     /* CC from the REMAINDER and the DIVISOR, not from ACC: Fig 49's first value
      * is the remainder.  Remainder = 0 reports 0 whatever the divisor's sign. */
     cpu_set_cc(sys, (rem == 0) ? 0u : cc_sign_pair(rem, d));
@@ -5826,11 +5779,11 @@ static void op_iad(system_t *sys, uint8_t reg, uint32_t operand) {
         uint64_t r = a + arith_operand_zx(acs, raw);   /* 9.1: zero-extend on the left */
         dec_acc_put(sys, acs, r);
         /* Unsigned overflow cannot happen at 64 bits from a 64-bit add. */
-        sys->cpu.PSR &= ~(uint32_t)PSR_OV;
+        sys->cpu->PSR &= ~(uint32_t)PSR_OV;
     } else {
-        sys->cpu.ACC += (uint32_t)raw;
+        sys->cpu->ACC += (uint32_t)raw;
     }
-    update_psr_flags(sys, sys->cpu.ACC);
+    update_psr_flags(sys, sys->cpu->ACC);
     sys->master_beats += 4;
 }
 static void op_isb(system_t *sys, uint8_t reg, uint32_t operand) {
@@ -5845,24 +5798,24 @@ static void op_isb(system_t *sys, uint8_t reg, uint32_t operand) {
         uint64_t r = a - b;
         dec_acc_put(sys, acs, r);
         if (((a ^ b) & (a ^ r)) >> 63)
-            sys->cpu.PSR |= PSR_OV;
+            sys->cpu->PSR |= PSR_OV;
         else
-            sys->cpu.PSR &= ~(uint32_t)PSR_OV;
+            sys->cpu->PSR &= ~(uint32_t)PSR_OV;
         int64_t sr = (int64_t)r;
         cpu_set_cc(sys, (sr == 0) ? 0u : ((sr < 0) ? 1u : 2u));
     } else {
-        int64_t result = (int64_t)(int32_t)sys->cpu.ACC - (int64_t)(int32_t)(uint32_t)raw;
-        sys->cpu.ACC = (uint32_t)result;
+        int64_t result = (int64_t)(int32_t)sys->cpu->ACC - (int64_t)(int32_t)(uint32_t)raw;
+        sys->cpu->ACC = (uint32_t)result;
         if (result > (int64_t)INT32_MAX || result < (int64_t)INT32_MIN)
-            sys->cpu.PSR |= PSR_OV;
+            sys->cpu->PSR |= PSR_OV;
         else
-            sys->cpu.PSR &= ~(uint32_t)PSR_OV;
-        update_psr_flags(sys, sys->cpu.ACC);
+            sys->cpu->PSR &= ~(uint32_t)PSR_OV;
+        update_psr_flags(sys, sys->cpu->ACC);
     }
     sys->master_beats += 4;
 }
 static void op_inc(system_t *sys, uint8_t reg, uint32_t operand) {
-    (void)reg; (void)operand; sys->cpu.ACC++; update_psr_flags(sys, sys->cpu.ACC); sys->master_beats += 2;
+    (void)reg; (void)operand; sys->cpu->ACC++; update_psr_flags(sys, sys->cpu->ACC); sys->master_beats += 2;
 }
     static void op_lctb(system_t *sys, uint8_t reg, uint32_t operand) { (void)reg; (void)operand; sys->master_beats += 2; }
 static void op_purge_tlb(system_t *sys, uint8_t reg, uint32_t operand) {
@@ -5972,7 +5925,7 @@ static void op_modd(system_t *sys, uint8_t reg, uint32_t operand)
     (void)reg;
     /* "Indirect address forms are not permitted" -- 12.8/12.2 is the cross
      * reference the 12.2 sub-item uses for this class of error. */
-    switch (sys->cpu.insn_form) {
+    switch (sys->cpu->insn_form) {
         case ADDR_LNB_INDIRECT: case ADDR_LNB_INDIRECT_B:
         case ADDR_XNB_INDIRECT: case ADDR_XNB_INDIRECT_B:
         case ADDR_PC_INDIRECT:  case ADDR_PC_INDIRECT_B:
@@ -5982,7 +5935,7 @@ static void op_modd(system_t *sys, uint8_t reg, uint32_t operand)
         case ADDR_IS:           case ADDR_ISB:
             fprintf(stderr, "[CPU] MODD 16 indirect: 8.8 states 'Indirect address "
                     "forms are not permitted' (12.8/12.2) -- DR unchanged\n");
-            cpu_raise_trap(sys, VECT_PROGRAM_TRAP, sys->cpu.PC);
+            cpu_raise_trap(sys, VECT_PROGRAM_TRAP, sys->cpu->PC);
             return;
         default: break;
     }
@@ -5991,7 +5944,7 @@ static void op_modd(system_t *sys, uint8_t reg, uint32_t operand)
     int32_t mod = (int32_t)mod_raw;
     uint8_t  t   = desc_type(sys);
     uint8_t  sz  = desc_size(sys);
-    uint32_t sub = DESC_SUBTYPE(sys->cpu.DR);
+    uint32_t sub = DESC_SUBTYPE(sys->cpu->DR);
 
     switch (t) {
         case 0:                                   /* vector */
@@ -5999,7 +5952,7 @@ static void op_modd(system_t *sys, uint8_t reg, uint32_t operand)
                 fprintf(stderr, "[CPU] MODD 16: DR is a type 0 descriptor with "
                         "size code %u, which 8.8 calls an invalid code -- DR "
                         "unchanged\n", sz);
-                cpu_raise_trap(sys, VECT_PROGRAM_TRAP, sys->cpu.PC);
+                cpu_raise_trap(sys, VECT_PROGRAM_TRAP, sys->cpu->PC);
                 return;
             }
             break;
@@ -6017,19 +5970,19 @@ static void op_modd(system_t *sys, uint8_t reg, uint32_t operand)
                 fprintf(stderr, "[CPU] MODD 16: DR is a System Call descriptor "
                         "(subtype 35), which 8.8 makes a program error -- DR "
                         "unchanged\n");
-                cpu_raise_trap(sys, VECT_PROGRAM_TRAP, sys->cpu.PC);
+                cpu_raise_trap(sys, VECT_PROGRAM_TRAP, sys->cpu->PC);
                 return;
             }
             if (sub != DESC_SUBTYPE_CODE_BOUNDED && sub != DESC_SUBTYPE_CODE_UNBOUNDED) {
                 fprintf(stderr, "[CPU] MODD 16: DR is a type 3 descriptor with "
                         "undefined subtype %u -- DR unchanged\n", sub);
-                cpu_raise_trap(sys, VECT_PROGRAM_TRAP, sys->cpu.PC);
+                cpu_raise_trap(sys, VECT_PROGRAM_TRAP, sys->cpu->PC);
                 return;
             }
             break;
         default:
             fprintf(stderr, "[CPU] MODD 16: DR type %u is not modifiable\n", t);
-            cpu_raise_trap(sys, VECT_PROGRAM_TRAP, sys->cpu.PC);
+            cpu_raise_trap(sys, VECT_PROGRAM_TRAP, sys->cpu->PC);
             return;
     }
 
@@ -6041,13 +5994,13 @@ static void op_modd(system_t *sys, uint8_t reg, uint32_t operand)
      * undefined behaviour, from 2^30 upwards. */
     uint32_t scaled;
     if (t == 3)                                   scaled = (uint32_t)mod * 2u;
-    else if ((t == 0 || t == 2) && !(sys->cpu.DR & DESC_USC_BIT)) scaled = modd_scaled(mod, sz);
+    else if ((t == 0 || t == 2) && !(sys->cpu->DR & DESC_USC_BIT)) scaled = modd_scaled(mod, sz);
     else                                          scaled = (uint32_t)mod;
 
-    uint32_t bound = DESC_BOUND(sys->cpu.DR);          /* 24 bits: note (b) */
-    sys->cpu.DR    = (sys->cpu.DR & 0xFF000000u)       /* bits 0-7 unaltered */
+    uint32_t bound = DESC_BOUND(sys->cpu->DR);          /* 24 bits: note (b) */
+    sys->cpu->DR    = (sys->cpu->DR & 0xFF000000u)       /* bits 0-7 unaltered */
                    | ((bound - (uint32_t)mod) & 0xFFFFFFu);
-    sys->cpu.DR_HI = sys->cpu.DR_HI + scaled;            /* carry out ignored */
+    sys->cpu->DR_HI = sys->cpu->DR_HI + scaled;            /* carry out ignored */
     /* No tlb_flush() here, and the omission is deliberate.  mmu_translate_impl()
      * translates from the VIRTUAL address through the LST and never consults DR,
      * so moving DR_HI simply produces a different virtual address on the next
@@ -6111,13 +6064,13 @@ static void op_modd(system_t *sys, uint8_t reg, uint32_t operand)
  * significant word, then ACC_HI, ACC_Q2, ACC_Q3.  ACS codes 1, 2, 3 are those three widths. */
 static void fp_acc_read(const system_t *sys, uint32_t w[4])
 {
-    w[0] = sys->cpu.ACC; w[1] = sys->cpu.ACC_HI; w[2] = sys->cpu.ACC_Q2; w[3] = sys->cpu.ACC_Q3;
+    w[0] = sys->cpu->ACC; w[1] = sys->cpu->ACC_HI; w[2] = sys->cpu->ACC_Q2; w[3] = sys->cpu->ACC_Q3;
 }
 static void fp_acc_write(system_t *sys, unsigned acs, const uint32_t w[4])
 {
-    sys->cpu.ACC = w[0];
-    if (acs >= 2) sys->cpu.ACC_HI = w[1];
-    if (acs == 3) { sys->cpu.ACC_Q2 = w[2]; sys->cpu.ACC_Q3 = w[3]; }
+    sys->cpu->ACC = w[0];
+    if (acs >= 2) sys->cpu->ACC_HI = w[1];
+    if (acs == 3) { sys->cpu->ACC_Q2 = w[2]; sys->cpu->ACC_Q3 = w[3]; }
 }
 static hfp_t fp_acc(const system_t *sys, unsigned acs)
 {
@@ -6129,7 +6082,7 @@ static bool fp_acs_ok(system_t *sys, uint8_t acs, const char *name)
 {
     if (acs >= 1 && acs <= 3) return true;
     fprintf(stderr, "[CPU] %s with ACS = %u -- ACC unchanged\n", name, acs);
-    cpu_raise_trap(sys, VECT_PROGRAM_TRAP, sys->cpu.PC);
+    cpu_raise_trap(sys, VECT_PROGRAM_TRAP, sys->cpu->PC);
     return false;
 }
 /* The terminal operand of length code `len` (1, 2, 3).  False if it is not in store (the interrupt is taken). */
@@ -6140,7 +6093,7 @@ static bool fp_operand(system_t *sys, uint32_t operand, unsigned len, hfp_t *out
         uint64_t v;
         if (!arith_operand_wide(sys, operand, (uint8_t)len, &v)) return false;
         if (len == 2) { w[0] = (uint32_t)(v >> 32); w[1] = (uint32_t)v; } else w[0] = (uint32_t)v;
-    } else if (sys->cpu.insn_form == ADDR_LITERAL || sys->cpu.insn_form == ADDR_UNASSIGNED) {
+    } else if (sys->cpu->insn_form == ADDR_LITERAL || sys->cpu->insn_form == ADDR_UNASSIGNED) {
         const uint32_t v = (uint32_t)literal_operand_signed(sys);
         w[0] = w[1] = w[2] = (v & 0x80000000u) ? ~0u : 0u;
         w[3] = v;
@@ -6162,7 +6115,7 @@ static void fp_result(system_t *sys, unsigned acs, hfp_t r, bool ovf)
     hfp_pack(r, acs, w);
     cpu_set_acs(sys, (uint8_t)acs);
     fp_acc_write(sys, acs, w);
-    if (ovf) sys->cpu.PSR |= PSR_OV; else cpu_clear_ov(sys);
+    if (ovf) sys->cpu->PSR |= PSR_OV; else cpu_clear_ov(sys);
     sys->master_beats += 5;
 }
 
@@ -6204,7 +6157,7 @@ static void fp_multiply(system_t *sys, uint32_t operand, bool doubled, const cha
     if (!fp_acs_ok(sys, acs, name)) return;
     if (doubled && acs == 3) {
         fprintf(stderr, "[CPU] %s with ACS = 128 is a program error -- ACC unchanged\n", name);
-        cpu_raise_trap(sys, VECT_PROGRAM_TRAP, sys->cpu.PC);
+        cpu_raise_trap(sys, VECT_PROGRAM_TRAP, sys->cpu->PC);
         return;
     }
     hfp_t o;
@@ -6223,7 +6176,7 @@ static void fp_divide(system_t *sys, uint32_t operand, bool reverse, bool halve,
     if (!fp_acs_ok(sys, acs, name)) return;
     if (halve && acs == 1) {
         fprintf(stderr, "[CPU] %s with ACS = 32 is a program error -- ACC unchanged\n", name);
-        cpu_raise_trap(sys, VECT_PROGRAM_TRAP, sys->cpu.PC);
+        cpu_raise_trap(sys, VECT_PROGRAM_TRAP, sys->cpu->PC);
         return;
     }
     const unsigned len = halve ? acs - 1u : acs;
@@ -6266,11 +6219,11 @@ static void op_flt(system_t *sys, uint8_t reg, uint32_t operand)
     const uint8_t acs = cpu_get_acs(sys);
     if (acs != 1 && acs != 2) {
         fprintf(stderr, "[CPU] FLT with ACS code %u is a program error -- ACC unchanged\n", acs);
-        cpu_raise_trap(sys, VECT_PROGRAM_TRAP, sys->cpu.PC);
+        cpu_raise_trap(sys, VECT_PROGRAM_TRAP, sys->cpu->PC);
         return;
     }
-    const int64_t n = acs == 1 ? (int64_t)(int32_t)sys->cpu.ACC
-                               : (int64_t)(((uint64_t)sys->cpu.ACC << 32) | sys->cpu.ACC_HI);
+    const int64_t n = acs == 1 ? (int64_t)(int32_t)sys->cpu->ACC
+                               : (int64_t)(((uint64_t)sys->cpu->ACC << 32) | sys->cpu->ACC_HI);
     const unsigned out = acs + 1u, nd = hfp_digits(out);
     hfp_t r = hfp_zero();
     bool ovf = false;
@@ -6294,7 +6247,7 @@ static void op_fix(system_t *sys, uint8_t reg, uint32_t operand)
     const uint8_t acs = cpu_get_acs(sys);
     if (!fp_acs_ok(sys, acs, "FIX")) return;
     const hfp_t a = fp_acc(sys, acs);
-    const bool to_b = sys->cpu.insn_form == ADDR_B;     /* `FIX %B`: the number printing of the subsystem */
+    const bool to_b = sys->cpu->insn_form == ADDR_B;     /* `FIX %B`: the number printing of the subsystem */
     const uint32_t phys = to_b ? 0u : mmu_translate_write(sys, insn_operand_addr(sys, operand));
     if (phys == ~0u) return;
     const unsigned out = acs == 3 ? 2u : acs;
@@ -6306,11 +6259,11 @@ static void op_fix(system_t *sys, uint8_t reg, uint32_t operand)
         exponent = a.c - (acs == 1 ? 70 : 78);
         if (a.neg) f = 0u - f;
     }
-    if (to_b) sys->cpu.B = (uint32_t)exponent;
+    if (to_b) sys->cpu->B = (uint32_t)exponent;
     else { mem_write32_xlated(sys, phys, (uint32_t)exponent); store_advance_frame_if_top_of_stack(sys, 1); }
     cpu_set_acs(sys, (uint8_t)out);
-    if (out == 2) { sys->cpu.ACC = (uint32_t)(f >> 32); sys->cpu.ACC_HI = (uint32_t)f; }
-    else sys->cpu.ACC = (uint32_t)f;
+    if (out == 2) { sys->cpu->ACC = (uint32_t)(f >> 32); sys->cpu->ACC_HI = (uint32_t)f; }
+    else sys->cpu->ACC = (uint32_t)f;
     if (a.f == 0u)    cpu_set_cc(sys, 0u);
     else if (acs == 3) cpu_set_cc(sys, lost == 0u ? 0u : lost < 0x0080000000000000ull ? 1u : 2u);
     else if (acs == 2) cpu_set_cc(sys, 0u);
@@ -6329,8 +6282,8 @@ static void op_inct(system_t *sys, uint8_t reg, uint32_t operand)
     inct_tdec_set_cc(sys, (int32_t)nv);        /* the RESULT, per 11.2 */
     /* "The original value of the operand is left in ACC" (Order Code 11.2 summary, pg-059; the Director's DISC USE COUNT
      * does `*INCT/TDEC; *ST_C` and reads it back).  OV unaltered. */
-    sys->cpu.ACC = ov0; sys->cpu.ACC_HI = 0; /* ACS unchanged (a 64-bit ACC is zero-extended below) */
-    if (cpu_get_acs(sys) == 2) { sys->cpu.ACC = 0; sys->cpu.ACC_HI = ov0; }
+    sys->cpu->ACC = ov0; sys->cpu->ACC_HI = 0; /* ACS unchanged (a 64-bit ACC is zero-extended below) */
+    if (cpu_get_acs(sys) == 2) { sys->cpu->ACC = 0; sys->cpu->ACC_HI = ov0; }
     sys->master_beats += 4;
 }
 static void op_tdec(system_t *sys, uint8_t reg, uint32_t operand)
@@ -6344,8 +6297,8 @@ static void op_tdec(system_t *sys, uint8_t reg, uint32_t operand)
     inct_tdec_set_cc(sys, (int32_t)v);           /* the ORIGINAL value, per 11.2 */
     mem_write32_xlated(sys, phys, nv);
     /* "The original value of the operand is left in ACC" (pg-182); OV unaltered. */
-    sys->cpu.ACC = v; sys->cpu.ACC_HI = 0; /* ACS unchanged */
-    if (cpu_get_acs(sys) == 2) { sys->cpu.ACC = 0; sys->cpu.ACC_HI = v; }
+    sys->cpu->ACC = v; sys->cpu->ACC_HI = 0; /* ACS unchanged */
+    if (cpu_get_acs(sys) == 2) { sys->cpu->ACC = 0; sys->cpu->ACC_HI = v; }
     sys->master_beats += 4;
 }
 static void op_expa(system_t *sys, uint8_t reg, uint32_t operand);
@@ -6409,7 +6362,7 @@ static void op_exp(system_t *sys, uint8_t reg, uint32_t operand)
             "mnemonic appears anywhere in the Order Code's text.  A program that "
             "issues one now takes the program error Order Code 12 lists as "
             "'Instruction function is illegal or unassigned'.\n");
-    cpu_raise_trap(sys, VECT_PROGRAM_TRAP, sys->cpu.PC);
+    cpu_raise_trap(sys, VECT_PROGRAM_TRAP, sys->cpu->PC);
     sys->master_beats += 2;
 }
 static void op_com(system_t *sys, uint8_t reg, uint32_t operand)
@@ -6418,7 +6371,7 @@ static void op_com(system_t *sys, uint8_t reg, uint32_t operand)
     fprintf(stderr, "[CPU] COM B6 is a DELETED function code -- see the note on "
             "op_exp.  It was the secondary store-to-store spelling of the 1900 "
             "character bridge; COMA 98 replaced it.  Program error.\n");
-    cpu_raise_trap(sys, VECT_PROGRAM_TRAP, sys->cpu.PC);
+    cpu_raise_trap(sys, VECT_PROGRAM_TRAP, sys->cpu->PC);
     sys->master_beats += 2;
 }
 /* ==========================================================================
@@ -6495,23 +6448,23 @@ typedef struct {
     uint8_t  literal;  /* the reference byte, or the filler */
 } s2s_t;
 
-static inline uint32_t s2s_n(system_t *sys) { return (sys->cpu.insn >> 16) & 0x7Fu; }
+static inline uint32_t s2s_n(system_t *sys) { return (sys->cpu->insn >> 16) & 0x7Fu; }
 
 /* Reference byte and mask for the 16-bit form come from B's bits 24-31 and
  * 16-23; 10.5, 10.6 and 10.18 each say so in those words.  Bits are numbered from the MOST significant end, so
  * those are B's low byte and the byte above it (not B>>24 and B>>16: CHOPSUPE's `SWNE` with B = 0x0A scanned for
  * a zero byte and never advanced). */
 static inline uint8_t s2s_ref_byte(system_t *sys, const s2s_t *s)
-{ return s->wide ? s->literal : (uint8_t)sys->cpu.B; }
+{ return s->wide ? s->literal : (uint8_t)sys->cpu->B; }
 static inline uint8_t s2s_mask_byte(system_t *sys, const s2s_t *s)
-{ return s->wide ? s->mask : (uint8_t)(sys->cpu.B >> 8); }
+{ return s->wide ? s->mask : (uint8_t)(sys->cpu->B >> 8); }
 
 /* (DR) string: L bytes at the address field of DR.  (ACC) string: a descriptor
  * whose length is at bits 8-31 of ACC and whose address is ACC's bits 32-63, so
  * the width the sheet demands (ACS = 64) is what lets both be read. */
 static inline uint32_t s2s_acc_length(const system_t *sys)
-{ return DESC_BOUND(sys->cpu.ACC); }
-static inline uint32_t s2s_acc_addr(const system_t *sys) { return sys->cpu.ACC_HI; }
+{ return DESC_BOUND(sys->cpu->ACC); }
+static inline uint32_t s2s_acc_addr(const system_t *sys) { return sys->cpu->ACC_HI; }
 
 /* Compare only the bits the mask says are significant -- 10.6: "Only those bits
  * in each byte, including the reference byte, which correspond to 0's in the
@@ -6532,7 +6485,7 @@ static inline int s2s_cmp_masked(uint8_t a, uint8_t b, uint8_t mask)
 static bool s2s_check_dr(system_t *sys, uint8_t op, bool *report_only)
 {
     *report_only = false;
-    if (desc_type(sys) == 3u && DESC_SUBTYPE(sys->cpu.DR) == DESC_SUBTYPE_ESCAPE) {
+    if (desc_type(sys) == 3u && DESC_SUBTYPE(sys->cpu->DR) == DESC_SUBTYPE_ESCAPE) {
         fprintf(stderr, "[CPU] store-to-store %02X: DR is an ESCAPE descriptor.  "
                 "10.2 check 1 permits it, and the escape mechanism it would invoke "
                 "does not exist here -- the instruction has had no effect.\n", op);
@@ -6544,9 +6497,9 @@ static bool s2s_check_dr(system_t *sys, uint8_t op, bool *report_only)
         fprintf(stderr, "[CPU] store-to-store %02X: 10.2 check 1 requires DR to be "
                 "a type 0 or type 1 descriptor with size code 3 (8-bit items), and "
                 "DR holds type %u size %u -- nothing changed (PC %08X LNB %08X DR %08X/%08X "
-                "ACC %08X)\n", op, t, sz, sys->cpu.PC, sys->cpu.LNB,
-                (uint32_t)(sys->cpu.DR), (uint32_t)((uint64_t)sys->cpu.DR >> 32), (uint32_t)sys->cpu.ACC);
-        cpu_raise_trap(sys, VECT_PROGRAM_TRAP, sys->cpu.PC);
+                "ACC %08X)\n", op, t, sz, sys->cpu->PC, sys->cpu->LNB,
+                (uint32_t)(sys->cpu->DR), (uint32_t)((uint64_t)sys->cpu->DR >> 32), (uint32_t)sys->cpu->ACC);
+        cpu_raise_trap(sys, VECT_PROGRAM_TRAP, sys->cpu->PC);
         return false;
     }
     return true;
@@ -6558,13 +6511,13 @@ static bool s2s_check_dr(system_t *sys, uint8_t op, bool *report_only)
  * code that ran on the real machine.  Only L > bound is refused. */
 static bool s2s_check_length(system_t *sys, const s2s_t *s, uint8_t op)
 {
-    if ((sys->cpu.insn & 0x01000000u) != 0u) return true;      /* h = 1: L is implicit */
+    if ((sys->cpu->insn & 0x01000000u) != 0u) return true;      /* h = 1: L is implicit */
     uint32_t dlen = desc_bound(sys);
     if (s->length > dlen) {
         fprintf(stderr, "[CPU] store-to-store %02X: 10.2 check 2 requires L <= the "
                 "length field of DR when L = n + 1; L = %u and DR's is %u -- "
                 "nothing changed\n", op, s->length, dlen);
-        cpu_raise_trap(sys, VECT_PROGRAM_TRAP, sys->cpu.PC);
+        cpu_raise_trap(sys, VECT_PROGRAM_TRAP, sys->cpu->PC);
         return false;
     }
     return true;
@@ -6581,7 +6534,7 @@ static bool s2s_check_acc(system_t *sys, const s2s_t *s, uint8_t op,
      * plain value (e.g. the byte the block-move sequence loads with LDB), so there is no descriptor to check. */
     /* RELAXED (temporary, user request): a 32-bit ACS (1) is treated like a narrow one and not checked. */
     if (cpu_get_acs(sys) != 2u) return true;
-    uint8_t t = desc_type_of(sys->cpu.ACC), sz = desc_size_of(sys->cpu.ACC);
+    uint8_t t = desc_type_of(sys->cpu->ACC), sz = desc_size_of(sys->cpu->ACC);
     uint8_t want_sz = table ? (op == OP_TCH ? 0u : DESC_SIZE_8) : DESC_SIZE_8;
     bool type_ok = (t == 0u || t == 1u);
     if (!type_ok || sz != want_sz) {
@@ -6589,8 +6542,8 @@ static bool s2s_check_acc(system_t *sys, const s2s_t *s, uint8_t op,
                 "descriptor to be type 0 or 1 with size code %u%s, and it is type "
                 "%u size %u -- nothing changed (PC=0x%08X ACC=0x%08X/0x%08X DR=0x%08X/0x%08X)\n",
                 op, want_sz, table ? " (the table form's own requirement)" : "",
-                t, sz, sys->cpu.PC, sys->cpu.ACC, sys->cpu.ACC_HI, sys->cpu.DR, sys->cpu.DR_HI);
-        cpu_raise_trap(sys, VECT_PROGRAM_TRAP, sys->cpu.PC);
+                t, sz, sys->cpu->PC, sys->cpu->ACC, sys->cpu->ACC_HI, sys->cpu->DR, sys->cpu->DR_HI);
+        cpu_raise_trap(sys, VECT_PROGRAM_TRAP, sys->cpu->PC);
         return false;
     }
     /* Check 4.  10.2 wording: "When the (ACC) string is processed left to right,
@@ -6603,7 +6556,7 @@ static bool s2s_check_acc(system_t *sys, const s2s_t *s, uint8_t op,
             fprintf(stderr, "[CPU] store-to-store %02X: 10.2 check 4 requires the "
                     "ACC descriptor's length (%u) to be at least L (%u) in the "
                     "16-bit form -- nothing changed\n", op, alen, s->length);
-            cpu_raise_trap(sys, VECT_PROGRAM_TRAP, sys->cpu.PC);
+            cpu_raise_trap(sys, VECT_PROGRAM_TRAP, sys->cpu->PC);
             return false;
         }
     }
@@ -6617,7 +6570,7 @@ static bool s2s_check_acc(system_t *sys, const s2s_t *s, uint8_t op,
 static bool s2s_begin(system_t *sys, uint8_t op, uint8_t checks,
                       bool uses_acc, bool table, s2s_t *o)
 {
-    o->wide = (sys->cpu.insn & (1u << 23)) != 0u;
+    o->wide = (sys->cpu->insn & (1u << 23)) != 0u;
     /* 32-bit form: the mask and literal are bytes 1 and 0 of the instruction.
      * 16-bit form: they are not in the instruction at all -- the mask is bits
      * 16-23 of B and the literal is bits 24-31 of B (10.5 MVL and 10.14 SUPK).
@@ -6625,13 +6578,13 @@ static bool s2s_begin(system_t *sys, uint8_t op, uint8_t checks,
      * which kept the zone bits of the (DR) string and corrupted every digit
      * the print path copied (see the NDIAG FAULT NO message). */
     if (o->wide) {
-        o->mask = (uint8_t)(sys->cpu.insn >> 8);
-        o->literal = (uint8_t)sys->cpu.insn;
+        o->mask = (uint8_t)(sys->cpu->insn >> 8);
+        o->literal = (uint8_t)sys->cpu->insn;
     } else {
-        o->mask = (uint8_t)(sys->cpu.B >> 8);
-        o->literal = (uint8_t)sys->cpu.B;
+        o->mask = (uint8_t)(sys->cpu->B >> 8);
+        o->literal = (uint8_t)sys->cpu->B;
     }
-    o->length = ((sys->cpu.insn & 0x01000000u) != 0u) ? desc_bound(sys)
+    o->length = ((sys->cpu->insn & 0x01000000u) != 0u) ? desc_bound(sys)
                                                     : s2s_n(sys) + 1u;
     bool report_only;
     if (!s2s_check_dr(sys, op, &report_only)) return false;
@@ -6653,12 +6606,12 @@ static void s2s_warn_right_overlap(system_t *sys, uint8_t op,
      * address, as information. */
     static uint32_t seen[64]; static unsigned nseen;
     bool first = true;
-    for (unsigned i = 0; i < nseen; i++) if (seen[i] == sys->cpu.PC) first = false;
+    for (unsigned i = 0; i < nseen; i++) if (seen[i] == sys->cpu->PC) first = false;
     if (!first) return;
-    if (nseen < 64u) seen[nseen++] = sys->cpu.PC;
+    if (nseen < 64u) seen[nseen++] = sys->cpu->PC;
     fprintf(stderr, "[CPU] %02X at PC 0x%08X: overlap on the right (dst 0x%08X = src 0x%08X + %u, %u bytes): a propagating fill "
             "-- the first %u bytes repeat; 10.3 calls the result undefined, EMAS relies on it\n",
-            op, sys->cpu.PC, dst, src, dst - src, n, dst - src);
+            op, sys->cpu->PC, dst, src, dst - src, n, dst - src);
 }
 
 /* Does the destination's first byte fall inside the source string but not on its
@@ -6688,10 +6641,10 @@ static bool s2s_left_overlap(uint32_t src, uint32_t dst, uint32_t dlen)
  * (e.g. STRINT's `*STD_D2` to find the end of the digits). */
 static inline void s2s_advance_dr(system_t *sys, uint32_t n)
 {
-    sys->cpu.DR_HI += n;
-    uint32_t bound = sys->cpu.DR & 0x00FFFFFFu;
+    sys->cpu->DR_HI += n;
+    uint32_t bound = sys->cpu->DR & 0x00FFFFFFu;
     bound = bound >= n ? bound - n : 0u;
-    sys->cpu.DR = (sys->cpu.DR & 0xFF000000u) | bound;
+    sys->cpu->DR = (sys->cpu->DR & 0xFF000000u) | bound;
 }
 static void op_mvl(system_t *sys, uint8_t reg, uint32_t operand)
 {
@@ -6704,13 +6657,13 @@ static void op_mvl(system_t *sys, uint8_t reg, uint32_t operand)
         /* As in MV: a virtual store fault part-way through ENDS the instruction, so check each new 1K page before
          * touching it.  When L is the DR bound, DR is advanced past the bytes done and the instruction resumes there;
          * with a literal L (short) it simply starts again, which a fill can do harmlessly. */
-        if ((i == 0u || ((sys->cpu.DR_HI + i) & 0x3FFu) == 0u) &&
-            mmu_translate_access(sys, sys->cpu.DR_HI + i, cpu_get_acr(sys), MEM_ACCESS_WRITE) == ~0u) {
-            if (sys->cpu.insn & 0x01000000u) s2s_advance_dr(sys, i);
+        if ((i == 0u || ((sys->cpu->DR_HI + i) & 0x3FFu) == 0u) &&
+            mmu_translate_access(sys, sys->cpu->DR_HI + i, cpu_get_acr(sys), MEM_ACCESS_WRITE) == ~0u) {
+            if (sys->cpu->insn & 0x01000000u) s2s_advance_dr(sys, i);
             return;
         }
-        uint8_t d = mem_read8_acr(sys, sys->cpu.DR_HI + i, cpu_get_acr(sys));
-        mem_write8_acr(sys, sys->cpu.DR_HI + i,
+        uint8_t d = mem_read8_acr(sys, sys->cpu->DR_HI + i, cpu_get_acr(sys));
+        mem_write8_acr(sys, sys->cpu->DR_HI + i,
                        (uint8_t)((d & m) | (src & (uint8_t)~m)), cpu_get_acr(sys));
     }
     s2s_advance_dr(sys, s.length);
@@ -6741,15 +6694,16 @@ static void op_mv(system_t *sys, uint8_t reg, uint32_t operand)
     /* Only the bytes actually moved can overlap: a record descriptor with a generous bound
      * (0xFFFF) is the source of a 32-byte MV. */
     uint32_t ovl = alen < s.length ? alen : s.length;
-    if (s2s_right_overlap(src, sys->cpu.DR_HI, ovl) && !(s.wide && alen < s.length))
-        s2s_warn_right_overlap(sys, 0xB2, src, sys->cpu.DR_HI, s.length);
+    if (s2s_right_overlap(src, sys->cpu->DR_HI, ovl) && !(s.wide && alen < s.length))
+        s2s_warn_right_overlap(sys, 0xB2, src, sys->cpu->DR_HI, s.length);
     /* A SHORT move that is not an overlapped fill reads its whole source before writing anything.  The local
      * controller rewrites an LST entry with an 8-byte MV (`LST(0)=...` through the paged stack segment that the LST
      * itself lives in); a byte at a time the first written byte changes the translation of the very segment the next
      * source byte is read through (the hardware keeps that descriptor in a slave register, so its change is not seen
      * until the slaves are cleared), and the LC faulted on its own stack. */
+    if (getenv("VME_MVBIG") && ((s.length >= 1024u && sys->cpu->PC < 0x80200000u) || (sys->cpu->DR_HI >= 0x400000u && sys->cpu->DR_HI < 0x440000u && sys->cpu->PC < 0x80200000u))) { static int nb; if (nb++ < 1500) { fprintf(stderr, "[MVBIG] PC=%08X len=%u alen=%u src=%08X dst=%08X data=", sys->cpu->PC, s.length, alen, src, sys->cpu->DR_HI); for (int q = 0; q < 8 && (uint32_t)q < alen; q++) fprintf(stderr, "%02X", mem_read8_acr(sys, src + q, cpu_get_acr(sys))); fprintf(stderr, "\n"); } }
     uint8_t snap[32]; bool have_snap = false;
-    if (s.length <= sizeof snap && alen >= s.length && !s2s_right_overlap(src, sys->cpu.DR_HI, ovl)) {
+    if (s.length <= sizeof snap && alen >= s.length && !s2s_right_overlap(src, sys->cpu->DR_HI, ovl)) {
         have_snap = true;
         for (uint32_t i = 0; i < s.length; i++) snap[i] = mem_read8_acr(sys, src + i, cpu_get_acr(sys));
     }
@@ -6760,16 +6714,21 @@ static void op_mv(system_t *sys, uint8_t reg, uint32_t operand)
          * which cannot take virtual store interrupts.  Check each new 1 KB page of both strings before touching it;
          * on a fault the descriptors are advanced by the bytes already moved, so the instruction restarts where it
          * stopped. */
-        if (i == 0u || ((src + i) & 0x3FFu) == 0u || ((sys->cpu.DR_HI + i) & 0x3FFu) == 0u) {
+        if (i == 0u || ((src + i) & 0x3FFu) == 0u || ((sys->cpu->DR_HI + i) & 0x3FFu) == 0u) {
             bool bad = false;
-            if (i < alen && mmu_translate_access(sys, src + i, cpu_get_acr(sys), MEM_ACCESS_READ) == ~0u) bad = true;
-            if (!bad && mmu_translate_access(sys, sys->cpu.DR_HI + i, cpu_get_acr(sys), MEM_ACCESS_WRITE) == ~0u) bad = true;
+            uint32_t badaddr = 0; int badacc = 0;
+            if (i < alen && mmu_translate_quiet(sys, src + i, cpu_get_acr(sys), MEM_ACCESS_READ) == ~0u) { bad = true; badaddr = src + i; badacc = 1; }
+            if (!bad && mmu_translate_quiet(sys, sys->cpu->DR_HI + i, cpu_get_acr(sys), MEM_ACCESS_WRITE) == ~0u) { bad = true; badaddr = sys->cpu->DR_HI + i; badacc = 2; }
             if (bad) {
+                if (getenv("VME_MVFAULT")) { static int nmv; if (sys->cpu->PC != 0x8020803Cu && nmv++ < 400) fprintf(stderr, "[MVFAULT] PC=%08X i=%u len=%u alen=%u src=%08X dst=%08X lit=%d\n", sys->cpu->PC, i, s.length, alen, src + i, sys->cpu->DR_HI + i, (sys->cpu->insn & 0x01000000u) ? 0 : 1); }
                 uint32_t used = alen < i ? alen : i;
-                sys->cpu.ACC_HI += used;
-                uint32_t ab = sys->cpu.ACC & 0x00FFFFFFu;
-                sys->cpu.ACC = (sys->cpu.ACC & 0xFF000000u) | (ab >= used ? ab - used : 0u);
+                sys->cpu->ACC_HI += used;
+                uint32_t ab = sys->cpu->ACC & 0x00FFFFFFu;
+                sys->cpu->ACC = (sys->cpu->ACC & 0xFF000000u) | (ab >= used ? ab - used : 0u);
                 s2s_advance_dr(sys, i);
+                /* Raise the interrupt only now, with the descriptors already advanced: the trap frame snapshots the
+                 * registers, so raising it first (inside the translate) made a resumed MV restart from stale ones. */
+                (void)mmu_translate_access(sys, badaddr, cpu_get_acr(sys), badacc == 1 ? MEM_ACCESS_READ : MEM_ACCESS_WRITE);
                 return;
             }
         }
@@ -6777,15 +6736,15 @@ static void op_mv(system_t *sys, uint8_t reg, uint32_t operand)
          * the 32-bit form, where check 4 has already guaranteed the string is long
          * enough otherwise. */
         uint8_t b = have_snap ? snap[i] : (i < alen) ? mem_read8_acr(sys, src + i, cpu_get_acr(sys)) : fill;
-        uint8_t d = mem_read8_acr(sys, sys->cpu.DR_HI + i, cpu_get_acr(sys));
-        mem_write8_acr(sys, sys->cpu.DR_HI + i,
+        uint8_t d = mem_read8_acr(sys, sys->cpu->DR_HI + i, cpu_get_acr(sys));
+        mem_write8_acr(sys, sys->cpu->DR_HI + i,
                        (uint8_t)((d & m) | (b & (uint8_t)~m)), cpu_get_acr(sys));
     }
     {   /* the (ACC) descriptor advances by the bytes taken from it (word 1 = address, word 0's low 24 bits = length) */
         uint32_t used = alen < s.length ? alen : s.length;
-        sys->cpu.ACC_HI += used;
-        uint32_t ab = sys->cpu.ACC & 0x00FFFFFFu;
-        sys->cpu.ACC = (sys->cpu.ACC & 0xFF000000u) | (ab >= used ? ab - used : 0u);
+        sys->cpu->ACC_HI += used;
+        uint32_t ab = sys->cpu->ACC & 0x00FFFFFFu;
+        sys->cpu->ACC = (sys->cpu->ACC & 0xFF000000u) | (ab >= used ? ab - used : 0u);
     }
     s2s_advance_dr(sys, s.length);
     sys->master_beats += 2;
@@ -6794,13 +6753,13 @@ static void op_mv(system_t *sys, uint8_t reg, uint32_t operand)
 /* "The descriptor is updated after each byte is compared": address up and length down by the bytes passed. */
 static inline void s2s_dr_pass(system_t *sys, uint32_t n)
 {
-    sys->cpu.DR_HI += n;
-    if ((sys->cpu.DR & 0x00FFFFFFu) >= n) sys->cpu.DR -= n;
+    sys->cpu->DR_HI += n;
+    if ((sys->cpu->DR & 0x00FFFFFFu) >= n) sys->cpu->DR -= n;
 }
 static inline void s2s_acc_pass(system_t *sys, uint32_t n)
 {
-    sys->cpu.ACC_HI += n;
-    if ((sys->cpu.ACC & 0x00FFFFFFu) >= n) sys->cpu.ACC -= n;
+    sys->cpu->ACC_HI += n;
+    if ((sys->cpu->ACC & 0x00FFFFFFu) >= n) sys->cpu->ACC -= n;
 }
 
 /* As in MV: a virtual store fault part-way through a scan must END the instruction.  Checked on each new 1K page.
@@ -6808,9 +6767,9 @@ static inline void s2s_acc_pass(system_t *sys, uint32_t n)
  * starts again, which a read-only scan can do harmlessly. */
 static inline bool s2s_scan_faulted(system_t *sys, uint32_t i)
 {
-    if (i != 0u && ((sys->cpu.DR_HI + i) & 0x3FFu) != 0u) return false;
-    if (mmu_translate_access(sys, sys->cpu.DR_HI + i, cpu_get_acr(sys), MEM_ACCESS_READ) != ~0u) return false;
-    if (sys->cpu.insn & 0x01000000u) s2s_dr_pass(sys, i);
+    if (i != 0u && ((sys->cpu->DR_HI + i) & 0x3FFu) != 0u) return false;
+    if (mmu_translate_access(sys, sys->cpu->DR_HI + i, cpu_get_acr(sys), MEM_ACCESS_READ) != ~0u) return false;
+    if (sys->cpu->insn & 0x01000000u) s2s_dr_pass(sys, i);
     return true;
 }
 
@@ -6840,13 +6799,13 @@ static void s2s_scan(system_t *sys, uint8_t op, bool stop_on_equal)
     if (!s2s_begin(sys, op, 2, false, false, &s)) return;
     /* The scan ops (and only these so far) read B with bit 0 = MSB: reference byte = bits 24-31 = B & 0xFF,
      * mask = bits 16-23 = (B>>8)&0xFF.  CHOPSUPE's `SWNE` with B = 0x0A scans for NL. */
-    uint8_t ref = s.wide ? s.literal : (uint8_t)sys->cpu.B, m = s.wide ? s.mask : (uint8_t)(sys->cpu.B >> 8);
+    uint8_t ref = s.wide ? s.literal : (uint8_t)sys->cpu->B, m = s.wide ? s.mask : (uint8_t)(sys->cpu->B >> 8);
     /* L = 0: "no error occurs, a null operation is performed leaving DR unaltered and
      * setting CC to 0", and it still SETS CC, so it is not a plain return. */
     if (s.length == 0u) { cpu_set_cc(sys, 0u); sys->master_beats += 2; return; }
     for (uint32_t i = 0; i < s.length; i++) {
         if (s2s_scan_faulted(sys, i)) return;
-        uint8_t b = mem_read8_acr(sys, sys->cpu.DR_HI + i, cpu_get_acr(sys));
+        uint8_t b = mem_read8_acr(sys, sys->cpu->DR_HI + i, cpu_get_acr(sys));
         int cmp = s2s_cmp_masked(b, ref, m);
         bool equal = (cmp == 0);
         if (stop_on_equal ? equal : !equal) {
@@ -6909,19 +6868,19 @@ static void s2s_logical_strings(system_t *sys, uint8_t op, s2s_logical_t which)
     s2s_t s;
     /* Check 3 applies to the 16-bit form only: it is the only form in which ACC
      * is read, and 10.9 says so in as many words. */
-    bool wide = (sys->cpu.insn & (1u << 23)) != 0u;
+    bool wide = (sys->cpu->insn & (1u << 23)) != 0u;
     uint8_t checks = wide ? 2u : 3u;
     if (!s2s_begin(sys, op, checks, true, false, &s)) return;
     if (s.length == 0u) { sys->master_beats += 2; return; }
     uint32_t src = s2s_acc_addr(sys);
     for (uint32_t i = 0; i < s.length; i++) {
-        uint8_t d = mem_read8_acr(sys, sys->cpu.DR_HI + i, cpu_get_acr(sys));
+        uint8_t d = mem_read8_acr(sys, sys->cpu->DR_HI + i, cpu_get_acr(sys));
         uint8_t x = s.wide ? s.literal
                            : mem_read8_acr(sys, src + i, cpu_get_acr(sys));
         uint8_t r = which == S2S_AND ? (uint8_t)(d & x)
                : which == S2S_OR  ? (uint8_t)(d | x)
                                   : (uint8_t)(d ^ x);   /* 9.27's NEQ is XOR */
-        mem_write8_acr(sys, sys->cpu.DR_HI + i, r, cpu_get_acr(sys));
+        mem_write8_acr(sys, sys->cpu->DR_HI + i, r, cpu_get_acr(sys));
     }
     sys->master_beats += 2;
 }
@@ -6957,7 +6916,7 @@ static void op_cps_op(system_t *sys, uint8_t reg, uint32_t operand)
     for (uint32_t i = 0; i < s.length; i++) {
         uint8_t b = (i < alen) ? mem_read8_acr(sys, src + i, cpu_get_acr(sys))
                                : s.literal;
-        uint8_t d = mem_read8_acr(sys, sys->cpu.DR_HI + i, cpu_get_acr(sys));
+        uint8_t d = mem_read8_acr(sys, sys->cpu->DR_HI + i, cpu_get_acr(sys));
         int cmp = s2s_cmp_masked(d, b, m);
         if (cmp != 0) {
             s2s_dr_pass(sys, i);
@@ -7011,7 +6970,7 @@ static void op_chov(system_t *sys, uint8_t reg, uint32_t operand)
     (void)reg; (void)operand;
     s2s_t s;
     if (!s2s_begin(sys, 0xB4, 4, true, false, &s)) return;
-    uint32_t src = s2s_acc_addr(sys), dst = sys->cpu.DR_HI;
+    uint32_t src = s2s_acc_addr(sys), dst = sys->cpu->DR_HI;
     uint32_t alen = s2s_acc_length(sys);
     uint32_t slen = alen < s.length ? alen : s.length;
     unsigned cc;
@@ -7061,36 +7020,36 @@ static void op_chov(system_t *sys, uint8_t reg, uint32_t operand)
 #define PM_BOUND_MASK 0x04u
 static bool bound_check_masked(const system_t *sys)
 {
-    return (((sys->cpu.PSR >> PSR_PM_SHIFT) & PSR_PM_MASK) & PM_BOUND_MASK) != 0u;
+    return (((sys->cpu->PSR >> PSR_PM_SHIFT) & PSR_PM_MASK) & PM_BOUND_MASK) != 0u;
 }
 static bool t2s_table_check(system_t *sys, uint8_t op, uint32_t *bound)
 {
-    uint8_t t = desc_type_of(sys->cpu.ACC);
+    uint8_t t = desc_type_of(sys->cpu->ACC);
     if (t != 0u) {
         fprintf(stderr, "[CPU] %02X: the table descriptor in ACC must be type 0 and "
                 "it is type %u -- nothing changed\n", op, t);
-        cpu_raise_trap(sys, VECT_PROGRAM_TRAP, sys->cpu.PC);
+        cpu_raise_trap(sys, VECT_PROGRAM_TRAP, sys->cpu->PC);
         return false;
     }
-    if (sys->cpu.ACC & DESC_USC_BIT) {
+    if (sys->cpu->ACC & DESC_USC_BIT) {
         fprintf(stderr, "[CPU] %02X: USC is set in the table descriptor; the sheet "
                 "requires it clear, because a scaled modifier would not be a byte "
                 "index -- nothing changed\n", op);
-        cpu_raise_trap(sys, VECT_PROGRAM_TRAP, sys->cpu.PC);
+        cpu_raise_trap(sys, VECT_PROGRAM_TRAP, sys->cpu->PC);
         return false;
     }
-    if (sys->cpu.ACC & DESC_BCI_BIT) {
+    if (sys->cpu->ACC & DESC_BCI_BIT) {
         fprintf(stderr, "[CPU] %02X: BCI is set in the table descriptor; the sheet "
                 "requires it zero -- nothing changed\n", op);
-        cpu_raise_trap(sys, VECT_PROGRAM_TRAP, sys->cpu.PC);
+        cpu_raise_trap(sys, VECT_PROGRAM_TRAP, sys->cpu->PC);
         return false;
     }
-    uint32_t b = DESC_BOUND(sys->cpu.ACC);
+    uint32_t b = DESC_BOUND(sys->cpu->ACC);
     if (bound_check_masked(sys)) b = 256u;               /* every byte value is in range */
     if (b == 0u) {
         fprintf(stderr, "[CPU] %02X: the table descriptor has no bound -- nothing "
                 "changed\n", op);
-        cpu_raise_trap(sys, VECT_PROGRAM_TRAP, sys->cpu.PC);
+        cpu_raise_trap(sys, VECT_PROGRAM_TRAP, sys->cpu->PC);
         return false;
     }
     *bound = b;
@@ -7109,7 +7068,7 @@ static void op_ttr(system_t *sys, uint8_t reg, uint32_t operand)
      * fault ends the instruction cleanly and it restarts from the top once the page is in; without this the loop
      * carried on after the interrupt had been taken and faulted again inside the handler. */
     for (uint32_t i = 0; i < s.length; ) {
-        uint32_t a = sys->cpu.DR_HI + i;
+        uint32_t a = sys->cpu->DR_HI + i;
         if (mmu_translate_access(sys, a, cpu_get_acr(sys), MEM_ACCESS_READ) == ~0u) return;
         if (mmu_translate_access(sys, a, cpu_get_acr(sys), MEM_ACCESS_WRITE) == ~0u) return;
         i += 0x400u - (a & 0x3FFu);
@@ -7117,14 +7076,14 @@ static void op_ttr(system_t *sys, uint8_t reg, uint32_t operand)
     for (uint32_t a = table & ~0x3FFu; a < table + bound; a += 0x400u)
         if (mmu_translate_access(sys, a < table ? table : a, cpu_get_acr(sys), MEM_ACCESS_READ) == ~0u) return;
     for (uint32_t i = 0; i < s.length; i++) {
-        uint8_t v = mem_read8_acr(sys, sys->cpu.DR_HI + i, cpu_get_acr(sys));
+        uint8_t v = mem_read8_acr(sys, sys->cpu->DR_HI + i, cpu_get_acr(sys));
         if ((uint32_t)v >= bound) {
             fprintf(stderr, "[CPU] TTR: (DR) string byte 0x%02X is not less than the "
                     "table's bound %u -- interrupt\n", v, bound);
-            cpu_raise_trap(sys, VECT_PROGRAM_TRAP, sys->cpu.PC);
+            cpu_raise_trap(sys, VECT_PROGRAM_TRAP, sys->cpu->PC);
             return;
         }
-        mem_write8_acr(sys, sys->cpu.DR_HI + i,
+        mem_write8_acr(sys, sys->cpu->DR_HI + i,
                        mem_read8_acr(sys, table + v, cpu_get_acr(sys)),
                        cpu_get_acr(sys));
     }
@@ -7142,14 +7101,14 @@ static void op_tch(system_t *sys, uint8_t reg, uint32_t operand)
     for (uint32_t i = 0; i < s.length; i++) {
         if (s2s_scan_faulted(sys, i)) return;
         if (mmu_translate_access(sys, table, cpu_get_acr(sys), MEM_ACCESS_READ) == ~0u) {
-            if (sys->cpu.insn & 0x01000000u) s2s_dr_pass(sys, i);
+            if (sys->cpu->insn & 0x01000000u) s2s_dr_pass(sys, i);
             return;
         }
-        uint8_t v = mem_read8_acr(sys, sys->cpu.DR_HI + i, cpu_get_acr(sys));
+        uint8_t v = mem_read8_acr(sys, sys->cpu->DR_HI + i, cpu_get_acr(sys));
         if ((uint32_t)v >= bound) {
             fprintf(stderr, "[CPU] TCH: (DR) string byte 0x%02X is not less than the "
                     "table's bound %u -- interrupt\n", v, bound);
-            cpu_raise_trap(sys, VECT_PROGRAM_TRAP, sys->cpu.PC);
+            cpu_raise_trap(sys, VECT_PROGRAM_TRAP, sys->cpu->PC);
             return;
         }
         uint8_t byte = mem_read8_acr(sys, table + (uint32_t)(v >> 3), cpu_get_acr(sys));
@@ -7217,12 +7176,12 @@ static void op_pk(system_t *sys, uint8_t reg, uint32_t operand)
     uint64_t mag  = acc & digits;
     bool ov = false;
     for (uint32_t i = 0; i < s.length; i++) {
-        uint8_t b = mem_read8_acr(sys, sys->cpu.DR_HI + i, cpu_get_acr(sys));
+        uint8_t b = mem_read8_acr(sys, sys->cpu->DR_HI + i, cpu_get_acr(sys));
         if ((mag >> (W - 4u)) != 0u) ov = true;               /* a non-zero nibble shifted off the top */
         mag = ((mag << 4) & digits) | ((uint64_t)(b & 0x0Fu) << 4);
     }
     accm_put(sys, acs, mag | sign);
-    if (ov) sys->cpu.PSR |= PSR_OV; else cpu_clear_ov(sys);
+    if (ov) sys->cpu->PSR |= PSR_OV; else cpu_clear_ov(sys);
     sys->master_beats += 5;
 }
 
@@ -7253,9 +7212,9 @@ static void op_ins(system_t *sys, uint8_t reg, uint32_t operand)
     s2s_t s;
     if (!s2s_begin(sys, 0x92, 2, false, false, &s)) return;
     if (s.length == 0u) { sys->master_beats += 2; return; }
-    uint8_t src = sys->cpu.cc == 0 ? s2s_ref_byte(sys, &s) : s2s_mask_byte(sys, &s);
+    uint8_t src = sys->cpu->cc == 0 ? s2s_ref_byte(sys, &s) : s2s_mask_byte(sys, &s);
     for (uint32_t i = 0; i < s.length; i++)
-        mem_write8_acr(sys, sys->cpu.DR_HI + i, src, cpu_get_acr(sys));
+        mem_write8_acr(sys, sys->cpu->DR_HI + i, src, cpu_get_acr(sys));
     sys->master_beats += 2;
 }
 
@@ -7373,20 +7332,20 @@ static inline bool dec_negative(uint64_t v, uint8_t acs);
  * DSH and SUPK, which number printing uses; the rest of the decimal group still refuses ACS = 128. */
 static inline unsigned __int128 acc128_get(const system_t *sys)
 {
-    return ((unsigned __int128)sys->cpu.ACC << 96) | ((unsigned __int128)sys->cpu.ACC_HI << 64)
-         | ((unsigned __int128)sys->cpu.ACC_Q2 << 32) | sys->cpu.ACC_Q3;
+    return ((unsigned __int128)sys->cpu->ACC << 96) | ((unsigned __int128)sys->cpu->ACC_HI << 64)
+         | ((unsigned __int128)sys->cpu->ACC_Q2 << 32) | sys->cpu->ACC_Q3;
 }
 static inline void acc128_put(system_t *sys, unsigned __int128 v)
 {
-    sys->cpu.ACC    = (uint32_t)(v >> 96); sys->cpu.ACC_HI = (uint32_t)(v >> 64);
-    sys->cpu.ACC_Q2 = (uint32_t)(v >> 32); sys->cpu.ACC_Q3 = (uint32_t)v;
+    sys->cpu->ACC    = (uint32_t)(v >> 96); sys->cpu->ACC_HI = (uint32_t)(v >> 64);
+    sys->cpu->ACC_Q2 = (uint32_t)(v >> 32); sys->cpu->ACC_Q3 = (uint32_t)v;
 }
 static void supk_stack_significance(system_t *sys, uint32_t inserted_at)
 {
     uint32_t v = 0x58000001u;                      /* type 1 (bits 0-1 = 01), size 3 (bits 2-4 = 011), length 1; the same word SIG stacks */
-    mem_write32_acr(sys, sys->cpu.SF,     v, cpu_get_acr(sys));
-    mem_write32_acr(sys, sys->cpu.SF + 4, inserted_at - 1u, cpu_get_acr(sys));
-    sys->cpu.SF += 8;                                /* two words */
+    mem_write32_acr(sys, sys->cpu->SF,     v, cpu_get_acr(sys));
+    mem_write32_acr(sys, sys->cpu->SF + 4, inserted_at - 1u, cpu_get_acr(sys));
+    sys->cpu->SF += 8;                                /* two words */
 }
 
 static void op_supk(system_t *sys, uint8_t reg, uint32_t operand)
@@ -7396,26 +7355,26 @@ static void op_supk(system_t *sys, uint8_t reg, uint32_t operand)
     s2s_t s;
     if (!s2s_begin(sys, 0x94, 2, false, false, &s)) return;
     uint8_t  acs   = cpu_get_acs(sys);
-    uint32_t addr  = sys->cpu.DR_HI;
-    uint8_t  cc    = sys->cpu.cc;
-    uint8_t  zone  = (sys->cpu.SSR & SSR_ISO) ? 0x3u : 0xFu;
+    uint32_t addr  = sys->cpu->DR_HI;
+    uint8_t  cc    = sys->cpu->cc;
+    uint8_t  zone  = (sys->cpu->SSR & SSR_ISO) ? 0x3u : 0xFu;
     /* "a copy of the literal byte (bits 24-31 of B if the 16-bit instruction format is
      * used)".  In the 32-bit form the instruction carries its own literal byte and the
      * mask byte is "ignored (reserved)", so the two are read from different places. */
-    uint8_t  lit   = s.wide ? s.literal : (uint8_t)sys->cpu.B;
+    uint8_t  lit   = s.wide ? s.literal : (uint8_t)sys->cpu->B;
     uint32_t L     = s.length;
     if (L == 0u) { sys->master_beats += 5; return; }        /* a null operation */
     if (L > 128u) {
         fprintf(stderr, "[CPU] SUPK 94 with L = %u: 10.14 says the result is UNDEFINED "
                 "for L > 128 -- nothing written\n", L);
-        cpu_raise_trap(sys, VECT_PROGRAM_TRAP, sys->cpu.PC);
+        cpu_raise_trap(sys, VECT_PROGRAM_TRAP, sys->cpu->PC);
         return;
     }
     uint64_t digits = dec_digit_mask(acs);
     unsigned W = (acs == 2) ? 64u : 32u;
     for (uint32_t k = 0; k < L; k++) {
         /* "bits 0-3 of ACC" are numbered from the LEFT: the most significant (leftmost) digit */
-        unsigned d = acs == 3 ? (unsigned)(sys->cpu.ACC >> 28)
+        unsigned d = acs == 3 ? (unsigned)(sys->cpu->ACC >> 28)
                               : (unsigned)((accm_get(sys, acs) >> (W - 4u)) & 0xFu);
         uint8_t  byte;
         if (d == 0u && cc == 0u) {
@@ -7440,7 +7399,7 @@ static void op_supk(system_t *sys, uint8_t reg, uint32_t operand)
     }
     s2s_advance_dr(sys, L);
     if (cc == 2u || cc == 3u)
-        cc = dec_negative(acs == 3 ? (uint64_t)(sys->cpu.ACC_Q3 & 0xFu) : accm_get(sys, acs), acs) ? 3u : 2u;
+        cc = dec_negative(acs == 3 ? (uint64_t)(sys->cpu->ACC_Q3 & 0xFu) : accm_get(sys, acs), acs) ? 3u : 2u;
     cpu_set_cc(sys, cc);   /* in the PSR too: an interrupt before the JCC that tests it reloads CC from there */
     cpu_clear_ov(sys);                            /* "OV is cleared" */
     sys->master_beats += 5;
@@ -7545,12 +7504,12 @@ static inline uint64_t dec_pack(uint64_t mag, bool neg, uint8_t acs) {
 }
 static inline uint64_t dec_acc_get(system_t *sys, uint8_t acs) {
     /* ACC is the MOST significant word, as in LSD/ST/LUH/descriptors (it was ACC_HI:ACC) */
-    return (acs == 2) ? (((uint64_t)sys->cpu.ACC << 32) | sys->cpu.ACC_HI)
-                      : (uint64_t)sys->cpu.ACC;
+    return (acs == 2) ? (((uint64_t)sys->cpu->ACC << 32) | sys->cpu->ACC_HI)
+                      : (uint64_t)sys->cpu->ACC;
 }
 static inline void dec_acc_put(system_t *sys, uint8_t acs, uint64_t v) {
-    if (acs == 2) { sys->cpu.ACC = (uint32_t)(v >> 32); sys->cpu.ACC_HI = (uint32_t)v; }
-    else sys->cpu.ACC = (uint32_t)v;
+    if (acs == 2) { sys->cpu->ACC = (uint32_t)(v >> 32); sys->cpu->ACC_HI = (uint32_t)v; }
+    else sys->cpu->ACC = (uint32_t)v;
 }
 /* Sign-aware decimal addition, which 9.32 gives as the definition of BOTH
  * instructions: "The subtraction operation is equivalent to changing the sign of
@@ -7575,7 +7534,7 @@ static bool dec_acs_ok(system_t *sys, uint8_t acs, uint8_t opcode) {
     if (acs == 1 || acs == 2) return true;
     fprintf(stderr, "[CPU] decimal %02X with ACS = %u: only 32- and 64-bit "
             "accumulators are modelled -- ACC unchanged\n", opcode, acs);
-    cpu_raise_trap(sys, VECT_PROGRAM_TRAP, sys->cpu.PC);
+    cpu_raise_trap(sys, VECT_PROGRAM_TRAP, sys->cpu->PC);
     return false;
 }
 
@@ -7650,7 +7609,7 @@ static bool coma_exp_acs_ok(system_t *sys, uint8_t acs, uint8_t opcode)
     fprintf(stderr, "[CPU] %02X with ACS = %u: 11.1 requires a 32- or 64-bit "
             "accumulator and 12.9/13.8 makes 128 bits a program error -- "
             "ACC unchanged\n", opcode, acs);
-    cpu_raise_trap(sys, VECT_PROGRAM_TRAP, sys->cpu.PC);
+    cpu_raise_trap(sys, VECT_PROGRAM_TRAP, sys->cpu->PC);
     return false;
 }
 
@@ -7659,8 +7618,8 @@ static void op_expa(system_t *sys, uint8_t reg, uint32_t operand) {
     uint8_t acs = cpu_get_acs(sys);
     if (!coma_exp_acs_ok(sys, acs, 0x88)) return;
     uint64_t r = coma_exp_convert(dec_acc_get(sys, acs), acs, true);
-    if (acs == 2) { sys->cpu.ACC = (uint32_t)(r >> 32); sys->cpu.ACC_HI = (uint32_t)r; }
-    else { sys->cpu.ACC = (uint32_t)r; sys->cpu.ACC_HI = 0u; }
+    if (acs == 2) { sys->cpu->ACC = (uint32_t)(r >> 32); sys->cpu->ACC_HI = (uint32_t)r; }
+    else { sys->cpu->ACC = (uint32_t)r; sys->cpu->ACC_HI = 0u; }
     cpu_clear_ov(sys);                  /* "OV is cleared" */
     sys->master_beats += 2;
 }
@@ -7671,8 +7630,8 @@ static void op_coma(system_t *sys, uint8_t reg, uint32_t operand)
     uint8_t acs = cpu_get_acs(sys);
     if (!coma_exp_acs_ok(sys, acs, 0x98)) return;
     uint64_t r = coma_exp_convert(dec_acc_get(sys, acs), acs, false);
-    if (acs == 2) { sys->cpu.ACC = (uint32_t)(r >> 32); sys->cpu.ACC_HI = (uint32_t)r; }
-    else { sys->cpu.ACC = (uint32_t)r; sys->cpu.ACC_HI = 0u; }
+    if (acs == 2) { sys->cpu->ACC = (uint32_t)(r >> 32); sys->cpu->ACC_HI = (uint32_t)r; }
+    else { sys->cpu->ACC = (uint32_t)r; sys->cpu->ACC_HI = 0u; }
     cpu_clear_ov(sys);                  /* "OV is cleared" */
     sys->master_beats += 2;
 }
@@ -7691,7 +7650,7 @@ static void op_dad(system_t *sys, uint8_t reg, uint32_t operand) {
                        dec_unpack(b, acs), dec_negative(b, acs),
                        acs, &mag, &neg);
     dec_acc_put(sys, acs, dec_pack(mag, neg, acs));
-    if (ovf) sys->cpu.PSR |= PSR_OV; else sys->cpu.PSR &= ~(uint32_t)PSR_OV;
+    if (ovf) sys->cpu->PSR |= PSR_OV; else sys->cpu->PSR &= ~(uint32_t)PSR_OV;
     sys->master_beats += 4;
 }
 static void op_dsb(system_t *sys, uint8_t reg, uint32_t operand) {
@@ -7709,7 +7668,7 @@ static void op_dsb(system_t *sys, uint8_t reg, uint32_t operand) {
                        dec_unpack(b, acs), !dec_negative(b, acs),
                        acs, &mag, &neg);
     dec_acc_put(sys, acs, dec_pack(mag, neg, acs));
-    if (ovf) sys->cpu.PSR |= PSR_OV; else sys->cpu.PSR &= ~(uint32_t)PSR_OV;
+    if (ovf) sys->cpu->PSR |= PSR_OV; else sys->cpu->PSR &= ~(uint32_t)PSR_OV;
     sys->master_beats += 4;
 }
 static void op_drsb(system_t *sys, uint8_t reg, uint32_t operand) {
@@ -7729,7 +7688,7 @@ static void op_drsb(system_t *sys, uint8_t reg, uint32_t operand) {
                        dec_unpack(b, acs), dec_negative(b, acs),
                        acs, &mag, &neg);
     dec_acc_put(sys, acs, dec_pack(mag, neg, acs));
-    if (ovf) sys->cpu.PSR |= PSR_OV; else sys->cpu.PSR &= ~(uint32_t)PSR_OV;
+    if (ovf) sys->cpu->PSR |= PSR_OV; else sys->cpu->PSR &= ~(uint32_t)PSR_OV;
     sys->master_beats += 4;
 }
 static void op_dmy(system_t *sys, uint8_t reg, uint32_t operand) {
@@ -7755,7 +7714,7 @@ static void op_dmy(system_t *sys, uint8_t reg, uint32_t operand) {
     bool neg = dec_negative(acc, acs) ^ dec_negative(b, acs);
     if (mag == 0) neg = false;
     dec_acc_put(sys, acs, dec_pack(mag, neg, acs));
-    if (ovf) sys->cpu.PSR |= PSR_OV; else sys->cpu.PSR &= ~(uint32_t)PSR_OV;
+    if (ovf) sys->cpu->PSR |= PSR_OV; else sys->cpu->PSR &= ~(uint32_t)PSR_OV;
     sys->master_beats += 4;
 }
 static void op_dmyd(system_t *sys, uint8_t reg, uint32_t operand) {
@@ -7780,7 +7739,7 @@ static void op_dmyd(system_t *sys, uint8_t reg, uint32_t operand) {
         fprintf(stderr, "[CPU] DMYD with ACS = %u: this operation DOUBLES the "
                 "width, so it requires ACS = 32 and 32 -> 128 is not permitted "
                 "(9.37) -- ACC unchanged\n", acs);
-        cpu_raise_trap(sys, VECT_PROGRAM_TRAP, sys->cpu.PC);
+        cpu_raise_trap(sys, VECT_PROGRAM_TRAP, sys->cpu->PC);
         return;
     }
     uint64_t acc = accm_get(sys, 1);
@@ -7794,7 +7753,7 @@ static void op_dmyd(system_t *sys, uint8_t reg, uint32_t operand) {
     if (mag == 0) neg = false;
     cpu_set_acs(sys, 2);                          /* ACS' = 2ACS = 64 bits */
     accm_put(sys, 2, dec_pack(mag, neg, 2));
-    sys->cpu.PSR &= ~(uint32_t)PSR_OV;            /* cleared, per 9.37 */
+    sys->cpu->PSR &= ~(uint32_t)PSR_OV;            /* cleared, per 9.37 */
     /* CC unaltered. */
     sys->master_beats += 4;
 }
@@ -7813,10 +7772,10 @@ static void op_ddv(system_t *sys, uint8_t reg, uint32_t operand) {
     if (!arith_operand(sys, operand, &b_raw)) return;
     uint64_t b = b_raw;
     uint64_t bmag = dec_unpack(b, acs);
-    sys->cpu.PSR &= ~(uint32_t)PSR_OV;      /* cleared on every path */
+    sys->cpu->PSR &= ~(uint32_t)PSR_OV;      /* cleared on every path */
     if (bmag == 0) {
         fprintf(stderr, "[CPU] DDV by zero at 0x%08X: result undefined, "
-                "OV cleared\n", sys->cpu.PC);
+                "OV cleared\n", sys->cpu->PC);
         sys->master_beats += 4;
         return;
     }
@@ -7860,10 +7819,10 @@ static void op_dmdv(system_t *sys, uint8_t reg, uint32_t operand) {
     uint64_t b = b_raw;
     uint64_t amag = dec_unpack(acc, acs), bmag = dec_unpack(b, acs);
     bool aneg = dec_negative(acc, acs), bneg = dec_negative(b, acs);
-    sys->cpu.PSR &= ~(uint32_t)PSR_OV;          /* cleared on every path */
+    sys->cpu->PSR &= ~(uint32_t)PSR_OV;          /* cleared on every path */
     if (bmag == 0) {
         fprintf(stderr, "[CPU] DMDV by zero at 0x%08X: quotient, remainder and "
-                "CC undefined, OV cleared\n", sys->cpu.PC);
+                "CC undefined, OV cleared\n", sys->cpu->PC);
         sys->master_beats += 4;
         return;
     }
@@ -7874,7 +7833,7 @@ static void op_dmdv(system_t *sys, uint8_t reg, uint32_t operand) {
                                                  * dividend's sign, per 9.40 */
     dec_acc_put(sys, acs, dec_pack(q, qneg, acs));
     cpu_stack_put(sys, 0, (uint32_t)dec_pack(rem, rneg, acs));
-    sys->cpu.SF += acs * 4u;                    /* stacking the remainder */
+    sys->cpu->SF += acs * 4u;                    /* stacking the remainder */
     cpu_set_cc(sys, (rem == 0) ? 0u
                      : cc_sign_pair(rneg ? -1 : 1, bneg ? -1 : 1));
     sys->master_beats += 4;
@@ -7893,10 +7852,10 @@ static void op_drdv(system_t *sys, uint8_t reg, uint32_t operand) {
     if (!arith_operand(sys, operand, &b_raw)) return;
     uint64_t b = b_raw;
     uint64_t amag = dec_unpack(acc, acs);
-    sys->cpu.PSR &= ~(uint32_t)PSR_OV;
+    sys->cpu->PSR &= ~(uint32_t)PSR_OV;
     if (amag == 0) {
         fprintf(stderr, "[CPU] DRDV with a zero divisor (ACC) at 0x%08X: result "
-                "undefined, OV cleared\n", sys->cpu.PC);
+                "undefined, OV cleared\n", sys->cpu->PC);
         sys->master_beats += 4;
         return;
     }
@@ -7934,7 +7893,7 @@ static void op_dcp(system_t *sys, uint8_t reg, uint32_t operand) {
     if (!dec_acs_ok(sys, acs, 0xD6)) return;
     uint32_t v;
     if (!arith_operand(sys, operand, &v)) return;
-    uint32_t a = sys->cpu.ACC;
+    uint32_t a = sys->cpu->ACC;
     bool aneg = dec_negative(a, acs), vneg = dec_negative(v, acs);
     uint64_t amag = dec_unpack(a, acs), vmag = dec_unpack(v, acs);
     uint8_t cc;
@@ -8006,8 +7965,8 @@ static void op_dsh(system_t *sys, uint8_t reg, uint32_t operand) {
             lost = shift >= 124u ? body : body >> (124u - shift);
             if (shift < 124u) out = (body << shift) & field;
         } else if (shift < 124u) out = body >> shift;
-        if (lost) sys->cpu.PSR |= PSR_OV;
-        else      sys->cpu.PSR &= ~(uint32_t)PSR_OV;
+        if (lost) sys->cpu->PSR |= PSR_OV;
+        else      sys->cpu->PSR &= ~(uint32_t)PSR_OV;
         acc128_put(sys, (out << 4) | (v & 0xF));
         sys->master_beats += 4;
         return;
@@ -8024,11 +7983,11 @@ static void op_dsh(system_t *sys, uint8_t reg, uint32_t operand) {
                       : (shift >= w)  ? body
                                        : ((body >> (w - shift)) & body_mask);
         out = (shift >= w) ? 0 : ((body << shift) & body_mask);
-        if (lost) sys->cpu.PSR |= PSR_OV;
-        else      sys->cpu.PSR &= ~(uint32_t)PSR_OV;
+        if (lost) sys->cpu->PSR |= PSR_OV;
+        else      sys->cpu->PSR &= ~(uint32_t)PSR_OV;
     } else {
         out = (shift >= w) ? 0 : ((body >> shift) & body_mask);
-        sys->cpu.PSR &= ~(uint32_t)PSR_OV;
+        sys->cpu->PSR &= ~(uint32_t)PSR_OV;
     }
     uint64_t nv = ((out << 4) & dec_digit_mask(acs)) | sign;
     dec_acc_put(sys, acs, nv);
@@ -8071,10 +8030,10 @@ static void op_cbin(system_t *sys, uint8_t reg, uint32_t operand) {
     if (acs == 2) {
         acc64_ms_put(sys, (uint64_t)v);
     } else {
-        sys->cpu.ACC    = (uint32_t)(int32_t)v;
-        sys->cpu.ACC_HI = 0;
+        sys->cpu->ACC    = (uint32_t)(int32_t)v;
+        sys->cpu->ACC_HI = 0;
     }
-    sys->cpu.PSR &= ~(uint32_t)PSR_OV;            /* cleared: cannot overflow */
+    sys->cpu->PSR &= ~(uint32_t)PSR_OV;            /* cleared: cannot overflow */
     /* CC unaltered. */
     sys->master_beats += 4;
 }
@@ -8101,28 +8060,28 @@ static void op_cdec(system_t *sys, uint8_t reg, uint32_t operand) {
      * silent truncation of a 64-bit range into 15 digits. */
     uint8_t acs = cpu_get_acs(sys);
     if (acs == 2) {                               /* 64 -> 128 bits: up to 20 of the 31 digits */
-        const int64_t w = (int64_t)(((uint64_t)sys->cpu.ACC << 32) | sys->cpu.ACC_HI);
+        const int64_t w = (int64_t)(((uint64_t)sys->cpu->ACC << 32) | sys->cpu->ACC_HI);
         uint64_t m = w < 0 ? 0u - (uint64_t)w : (uint64_t)w;
         unsigned __int128 d = w < 0 ? DEC_SIGN_NEG : DEC_SIGN_POS;
         for (unsigned k = 4; m != 0u; k += 4, m /= 10u) d |= (unsigned __int128)(m % 10u) << k;
         cpu_set_acs(sys, 3);
         acc128_put(sys, d);
-        sys->cpu.PSR &= ~(uint32_t)PSR_OV;
+        sys->cpu->PSR &= ~(uint32_t)PSR_OV;
         sys->master_beats += 4;
         return;
     }
     if (acs != 1) {
         fprintf(stderr, "[CPU] CDEC with ACS = 128 is a program error (9.44) -- ACC unchanged\n");
-        cpu_raise_trap(sys, VECT_PROGRAM_TRAP, sys->cpu.PC);
+        cpu_raise_trap(sys, VECT_PROGRAM_TRAP, sys->cpu->PC);
         return;
     }
-    int32_t v = (int32_t)sys->cpu.ACC;
+    int32_t v = (int32_t)sys->cpu->ACC;
     uint64_t mag = (v < 0) ? (uint64_t)(-(int64_t)v) : (uint64_t)v;
     bool neg = (v < 0);
     if (mag == 0) neg = false;                    /* zero is #C, per 9.31 */
     cpu_set_acs(sys, 2);                          /* ACS' = 2ACS = 64 bits */
     accm_put(sys, 2, dec_pack(mag, neg, 2));
-    sys->cpu.PSR &= ~(uint32_t)PSR_OV;            /* cleared, per 9.44 */
+    sys->cpu->PSR &= ~(uint32_t)PSR_OV;            /* cleared, per 9.44 */
     /* CC unaltered. */
     sys->master_beats += 4;
 }
@@ -8192,35 +8151,35 @@ static void op_svc(system_t *sys, uint8_t reg, uint32_t operand) {
     uint32_t vm_idx = sys->current_vm_index;
 
     /* Step 1: Capture active context into current VM slot */
-    sys->vm_table[vm_idx].saved_pc  = sys->cpu.PC;
-    sys->vm_table[vm_idx].saved_acc = sys->cpu.ACC;
-    sys->vm_table[vm_idx].saved_b   = sys->cpu.B;
-    sys->vm_table[vm_idx].saved_dr  = sys->cpu.DR;
-    sys->vm_table[vm_idx].saved_sp  = sys->cpu.SP;
-    sys->vm_table[vm_idx].saved_sf  = sys->cpu.SF;
+    sys->vm_table[vm_idx].saved_pc  = sys->cpu->PC;
+    sys->vm_table[vm_idx].saved_acc = sys->cpu->ACC;
+    sys->vm_table[vm_idx].saved_b   = sys->cpu->B;
+    sys->vm_table[vm_idx].saved_dr  = sys->cpu->DR;
+    sys->vm_table[vm_idx].saved_sp  = sys->cpu->SP;
+    sys->vm_table[vm_idx].saved_sf  = sys->cpu->SF;
     sys->vm_table[vm_idx].active_acr = cpu_get_acr(sys);
 
     /* Step 2: Enforce absolute Kernel Privilege Mode */
     cpu_set_acr(sys, 0);
 
     /* Step 3: Switch stack to privileged system stack */
-    sys->cpu.SP = 0x00000C00;
+    sys->cpu->SP = 0x00000C00;
 
     /* Step 4: Route based on SVC opcode in ACC */
-    uint32_t svc_opcode = sys->cpu.ACC;
+    uint32_t svc_opcode = sys->cpu->ACC;
 
     switch (svc_opcode) {
         case 0x30:
             /* Legacy: read char from stdin */
-            { int ch = getchar(); if (ch != EOF) { uint32_t phys = mmu_translate_check(sys, sys->cpu.B); if (phys != ~0u) mem_write8_phys(sys, phys, (uint8_t)ch); } }
+            { int ch = getchar(); if (ch != EOF) { uint32_t phys = mmu_translate_check(sys, sys->cpu->B); if (phys != ~0u) mem_write8_phys(sys, phys, (uint8_t)ch); } }
             break;
         case 0x31:
             /* Legacy: write char to stdout */
-            { uint32_t phys = mmu_translate_check(sys, sys->cpu.B); if (phys != ~0u) { uint8_t ch = mem_read8_phys(sys, phys); putchar(ch); fflush(stdout); } }
+            { uint32_t phys = mmu_translate_check(sys, sys->cpu->B); if (phys != ~0u) { uint8_t ch = mem_read8_phys(sys, phys); putchar(ch); fflush(stdout); } }
             break;
         default:
             /* Route to kernel dispatcher at 0x00002200 */
-            sys->cpu.PC = 0x00002200;
+            sys->cpu->PC = 0x00002200;
             /* AND SAY SO.  This wrote PC without setting pc_written, so the
              * dispatcher's `if (!pc_written) PC += insn_len` added the
              * instruction length on top of the address just stored -- the SVC
@@ -8232,7 +8191,7 @@ static void op_svc(system_t *sys, uint8_t reg, uint32_t operand) {
              * Only the default branch needs it.  The two legacy branches
              * (0x30 read a character, 0x31 write one) leave PC alone and should
              * fall through, which is what an unset pc_written gives. */
-            sys->cpu.pc_written = true;
+            sys->cpu->pc_written = true;
     (void)scu1_state;
             break;
     }
@@ -8406,8 +8365,8 @@ typedef enum {
  */
 static inline uint32_t cpu_desc_from_store_or_dr(system_t *sys, uint32_t desc_at)
 {
-    if (sys->cpu.PSR & PSR_D)
-        return sys->cpu.DR_HI;          /* "the descriptor already in DR" */
+    if (sys->cpu->PSR & PSR_D)
+        return sys->cpu->DR_HI;          /* "the descriptor already in DR" */
     /* +4 IS THE FIX, and it is the whole fix.  fig 7's k" = 2/3 columns are headed
      * "Desc. in store" and note ii says these forms indicate "items pointed to by
      * DESCRIPTORS held in XNB+N"; fig 37's `LD, IL 5` diagram then puts the "type"
@@ -8448,7 +8407,7 @@ static inline uint32_t cpu_desc_from_store_or_dr(system_t *sys, uint32_t desc_at
  * The `(DR+B)` row (k" = 7, k' = 1) is NOT checked: that row still adds B RAW
  * rather than scaled (a separate divergence recorded in its decode), so a bound
  * comparison there would be in the wrong units and would reject legal accesses.
- * The fault is reported by setting sys->cpu.bound_fault, which cpu_step tests
+ * The fault is reported by setting sys->cpu->bound_fault, which cpu_step tests
  * after the decode and before dispatching, so the instruction is suppressed and
  * the trap is taken exactly once -- raising it here would leave the handler to
  * run on an address it must not use. */
@@ -8461,7 +8420,7 @@ static bool cpu_modifier_in_bound(system_t *sys, uint32_t w0, uint32_t mod, cons
     if ((mod >> 24) == 0u && mod < bound) return true;
     printf("[CPU] Bound check (5.0): %s modifier %08X is not less than Bound %u of "
            "descriptor %08X (PC %08X) -- instruction suppressed\n",
-           what, mod, bound, w0, sys->cpu.PC);
+           what, mod, bound, w0, sys->cpu->PC);
     return false;
 }
 
@@ -8469,7 +8428,7 @@ static inline uint32_t cpu_indirect_desc(system_t *sys, uint32_t w0, uint32_t ad
 static inline uint32_t cpu_indirect_item(system_t *sys, uint32_t desc_at, bool use_b)
 {
     const uint64_t seq0 = g_trap_seq;
-    uint32_t w0 = (sys->cpu.PSR & PSR_D) ? sys->cpu.DR : mem_read32_acr(sys, desc_at, cpu_get_acr(sys));
+    uint32_t w0 = (sys->cpu->PSR & PSR_D) ? sys->cpu->DR : mem_read32_acr(sys, desc_at, cpu_get_acr(sys));
     if (g_trap_seq != seq0) return desc_at;      /* the descriptor is not in store: the interrupt is taken, read no further */
     uint32_t addr = cpu_desc_from_store_or_dr(sys, desc_at);
     if (g_trap_seq != seq0) return desc_at;
@@ -8484,35 +8443,35 @@ static inline uint32_t cpu_indirect_item(system_t *sys, uint32_t desc_at, bool u
      * `LST(DIRCSEG)=LST(0)&...` as `LSD ((CTB+N))` ... `ST (DR+10)`, which needs the LST array
      * descriptor in DR; with DR left stale the store went to a byte array at 0x198D and the Director
      * comms segment (local 10) was never made available. */
-    uint8_t opc = (uint8_t)INSN_CARD_VALUE(sys->cpu.insn);
-    uint8_t kp = (uint8_t)INSN_KPRIME(sys->cpu.insn);
+    uint8_t opc = (uint8_t)INSN_CARD_VALUE(sys->cpu->insn);
+    uint8_t kp = (uint8_t)INSN_KPRIME(sys->cpu->insn);
     /* The LB exception does not cover a PC-relative descriptor (k" = 4): imp8004 compiles the inner INTEGER() of
      * `INTEGER(base+INTEGER(base+28)+16)` as LB ((PC+N)+B) and plants no LD before the outer (DR+B). */
-    uint8_t kd = (uint8_t)INSN_KDOUBLE(sys->cpu.insn);
-    if (!(sys->cpu.PSR & PSR_D) && !(opc == 0x7A && kp == 3 && kd != 4)) { sys->cpu.DR = w0; sys->cpu.DR_HI = addr; }
+    uint8_t kd = (uint8_t)INSN_KDOUBLE(sys->cpu->insn);
+    if (!(sys->cpu->PSR & PSR_D) && !(opc == 0x7A && kp == 3 && kd != 4)) { sys->cpu->DR = w0; sys->cpu->DR_HI = addr; }
     return cpu_indirect_desc(sys, w0, addr, use_b);
 }
 
 /* `(DR)` and `(DR+B)` (k" = 7, k' = 2/3): the descriptor is the one already in DR. */
 static inline uint32_t cpu_indirect_dr(system_t *sys, bool use_b)
 {
-    return cpu_indirect_desc(sys, sys->cpu.DR, sys->cpu.DR_HI, use_b);
+    return cpu_indirect_desc(sys, sys->cpu->DR, sys->cpu->DR_HI, use_b);
 }
 
 static inline uint32_t cpu_indirect_desc(system_t *sys, uint32_t w0, uint32_t addr, bool use_b)
 {
     uint8_t size = desc_size_of(w0);
     static const uint8_t bytes[8] = { 4, 4, 4, 1, 2, 4, 4, 4 };   /* only 8- and 16-bit items are narrower than the word the handlers read */
-    sys->cpu.insn_item = bytes[size & 7];
+    sys->cpu->insn_item = bytes[size & 7];
     /* A 2-byte STRING descriptor (type 1, bound 2: X'58000002', the 16-bit access idiom) reads its two bytes right-justified. */
-    if ((w0 >> 30) == 1u && (w0 & 0x00FFFFFFu) == 2u) sys->cpu.insn_item = 2u;
-    if ((w0 >> 30) == 1u && (w0 & 0x00FFFFFFu) == 4u) sys->cpu.insn_item = ITEM_STR4;    /* imp8004's FROMAR4 */
+    if ((w0 >> 30) == 1u && (w0 & 0x00FFFFFFu) == 2u) sys->cpu->insn_item = 2u;
+    if ((w0 >> 30) == 1u && (w0 & 0x00FFFFFFu) == 4u) sys->cpu->insn_item = ITEM_STR4;    /* imp8004's FROMAR4 */
     /* A vector of 1-bit items (8.1): insn_item = ITEM_BIT + bit number, 0 the most significant of the byte. */
     if (size == 0u && (w0 >> 30) == 0u && (w0 & 0x00FFFFFFu) != 0u && !(w0 & DESC_USC_BIT))
-        sys->cpu.insn_item = (uint8_t)(ITEM_BIT + (use_b ? (sys->cpu.B & 7u) : 0u));
+        sys->cpu->insn_item = (uint8_t)(ITEM_BIT + (use_b ? (sys->cpu->B & 7u) : 0u));
     if (use_b) {
-        uint32_t b = sys->cpu.B;
-        if (!cpu_modifier_in_bound(sys, w0, b, "((X)+B)")) { sys->cpu.bound_fault = true; return addr; }
+        uint32_t b = sys->cpu->B;
+        if (!cpu_modifier_in_bound(sys, w0, b, "((X)+B)")) { sys->cpu->bound_fault = true; return addr; }
         /* USC (descriptor bit 6) = unscaled: imp8004's MAPDES (INTEGER(addr) maps) sets it so B is a byte offset. */
         if (w0 & DESC_USC_BIT) size = 3;
         switch (size) {
@@ -8745,9 +8704,9 @@ static img_access_t img_ocp_access(uint32_t reg)
  * vme.h for the c05diag.imp witness as well. */
 static bool img_access_permitted(const system_t *sys)
 {
-    bool priv = (sys->cpu.PSR & (PSR_PRIV_MASK << PSR_PRIV_SHIFT)) != 0u;
-    bool isr  = (sys->cpu.SSR & SSR_ISR) != 0u;
-    bool dgw  = (sys->cpu.SSR & SSR_DGW) != 0u;
+    bool priv = (sys->cpu->PSR & (PSR_PRIV_MASK << PSR_PRIV_SHIFT)) != 0u;
+    bool isr  = (sys->cpu->SSR & SSR_ISR) != 0u;
+    bool dgw  = (sys->cpu->SSR & SSR_DGW) != 0u;
     return priv && isr && dgw;
 }
 
@@ -8948,7 +8907,7 @@ static bool cpu_smac_read(system_t *sys, uint32_t n, uint32_t *out)
     if (!img_smac_decode(sys, n, &k, &reg)) return false;
     if (k >= IMG_SMAC_PRESENT) {
         /* an absent SMAC does not answer: the access times out */
-        cpu_raise_trap(sys, VECT_MACHINE_CHECK, sys->cpu.PC);
+        cpu_raise_trap(sys, VECT_MACHINE_CHECK, sys->cpu->PC);
         *out = 0;
         return true;
     }
@@ -8968,7 +8927,9 @@ static bool cpu_smac_read(system_t *sys, uint32_t n, uint32_t *out)
           uint32_t mask = 0;
           for (uint32_t b = 0; b < 16u; b++)
               if (k * 16u + b < blocks) mask |= 0x100u << b;
-          *out = mask | 0x4u;
+          /* dboot22s tests `CONFREG & OPMASK` (0xC): non-zero = "not dual", zero = "OCP present" (dboot22s.asm:306).  The
+           * single-OCP value has bit 2 set; with [machine] ocps = 2 SMAC 0 reports those bits clear. */
+          *out = (k == 0u && sys->ocps_configured >= 2u) ? mask : (mask | 0x4u);
           return true; }
         case 0x6004: *out = sys->smac_reg[k][1]; return true;    /* SDR1 */
         case 0x6100: *out = sys->smac_reg[k][2]; return true;    /* SDR2 */
@@ -8982,7 +8943,7 @@ static bool cpu_smac_write(system_t *sys, uint32_t n, uint32_t val)
 {
     uint32_t k, reg;
     if (!img_smac_decode(sys, n, &k, &reg)) return false;
-    if (k >= IMG_SMAC_PRESENT) { cpu_raise_trap(sys, VECT_MACHINE_CHECK, sys->cpu.PC); return true; }
+    if (k >= IMG_SMAC_PRESENT) { cpu_raise_trap(sys, VECT_MACHINE_CHECK, sys->cpu->PC); return true; }
     switch (reg) {
         case 0x6A20: return true;                                /* configuration: read only */
         case 0x6004: sys->smac_reg[k][1] = val; return true;
@@ -8993,8 +8954,20 @@ static bool cpu_smac_write(system_t *sys, uint32_t n, uint32_t val)
     }
 }
 
+static uint32_t *ocp_reg_by_port(system_t *sys, uint32_t port, uint32_t line);
+/* S series: another OCP's registers are reached through the SCU, 40000000 | port << 22 | 60rr (the supervisor adds 000C0000 for
+ * some accesses, sup29gs.imp:966, chop22bs.imp:2445).  They are that OCP's own register file. */
+static bool cpu_remote_ocp_reg(const system_t *sys, uint32_t n)
+{
+    return (n >> 24) == 0x40u && (n & 0xFF00u) == 0x6000u && (n & 0xFFu) < 0x25u && sys->ocps_configured >= 2u;
+}
 static bool cpu_block2_read(system_t *sys, uint32_t n, uint32_t *out)
 {
+    if (cpu_remote_ocp_reg(sys, n)) {
+        uint32_t *r = ocp_reg_by_port(sys, (n >> 22) & 3u, n & 0xFFu);
+        *out = r ? *r : 0u;
+        return true;
+    }
     { uint32_t k_, r_; if (img_smac_decode(sys, n, &k_, &r_)) return cpu_smac_read(sys, n, out); }
     uint32_t reg = (n >> IMGB2_REG_SHIFT) & 0xFFu;
     if (n & IMGB2_SAC_MASK) {
@@ -9094,6 +9067,12 @@ static void gpc_dma_wr(system_t *sys, bool virt, uint32_t a, uint32_t v)
 #define GPC_RESP_ABNORMAL           0x00400000u
 
 /* The device configured on this GPC stream, as its property words; false if none. */
+static bool gpc_stream_props(const system_t *sys, uint32_t port, uint32_t trunk, uint32_t strm,
+                             uint32_t *p0, uint32_t *p1);
+bool cpu_stream_properties(const system_t *sys, uint32_t port, uint32_t trunk, uint32_t strm, uint32_t *p0, uint32_t *p1)
+{
+    return gpc_stream_props(sys, port, trunk, strm, p0, p1);
+}
 static bool gpc_stream_props(const system_t *sys, uint32_t port, uint32_t trunk, uint32_t strm,
                              uint32_t *p0, uint32_t *p1)
 {
@@ -9207,6 +9186,67 @@ void cpu_raise_peripheral_irq(system_t *sys, uint32_t port, uint32_t trunk)
     sys->img_b2_sac[port & 15u].periph_int |= 0x80000000u >> (trunk & 15u);
     g_gpc_periph_param = (port & 15u) << 20;
     cpu_raise_interrupt(sys, INT_PRIO_DISC_DMA);
+}
+
+/* The tape image configured for stream `strm` of a port (the S-series deck: mechanism n of a cluster on stream s is the deck on
+ * stream s+n, as for the GPC).  Returns false when none is configured. */
+bool cpu_tape_device_file(const system_t *sys, uint32_t port, uint32_t strm, char *path, size_t size, bool *writable);
+bool cpu_tape_device_file(const system_t *sys, uint32_t port, uint32_t strm, char *path, size_t size, bool *writable)
+{
+    for (int i = 0; i < sys->device_layout.num_devices && i < MAX_DEVICES; i++) {
+        const device_info_t *d = &sys->device_layout.devices[i];
+        if (d->port == port && (uint32_t)strtoul(d->stream, NULL, 0) == strm && strcmp(d->type, "tape") == 0 && d->file[0]) {
+            snprintf(path, size, "%s", d->file); *writable = d->writable; return true;
+        }
+    }
+    return false;
+}
+
+/* ---- Helpers for the S-series terminal stream in scu1.c ---------------------------------------------------- */
+uint8_t cpu_ascii_to_ebcdic(uint8_t c);
+uint8_t cpu_ascii_to_ebcdic(uint8_t c) { return gpc_ascii_to_ebcdic(c); }
+
+/* Show a console write as the P-series path does: an OPER screen page (rows of 40 characters each followed by NL) as a
+ * frame, anything else as one line.  `dev` is the stream's device type byte (8 = OP, 6 = LP). */
+void cpu_console_text(const uint8_t *e, uint32_t bytes, uint32_t strm, uint32_t dev_type);
+void cpu_console_text(const uint8_t *e, uint32_t bytes, uint32_t strm, uint32_t dev_type)
+{
+    const char *dev = dev_type == 8u ? "OP" : dev_type == 6u ? "LP" : "DV";
+    if (bytes > 4096u) bytes = 4096u;
+    if (dev_type == 8u && bytes > 41u && bytes % 41u == 0u) {
+        static char last[4096]; char page[4096];
+        for (uint32_t i = 0; i < bytes; i++) page[i] = gpc_ebcdic_to_host(e[i]);
+        if (memcmp(page, last, bytes) == 0 && last[bytes]) return;
+        memcpy(last, page, bytes); last[bytes] = 1;
+        printf("[%s%u] +----------------------------------------+\n", dev, strm);
+        for (uint32_t r = 0; r * 41u < bytes; r++) {
+            char row[41]; memcpy(row, page + r * 41u, 40); row[40] = 0;
+            for (int k = 0; k < 40; k++) if ((unsigned char)row[k] < 32 || (unsigned char)row[k] > 126) row[k] = ' ';
+            int en = 40; while (en > 0 && row[en - 1] == ' ') en--;
+            printf("[%s%u] |%-40.*s|\n", dev, strm, en, row);
+        }
+        printf("[%s%u] +----------------------------------------+\n", dev, strm);
+        fflush(stdout);
+        return;
+    }
+    printf("[%s%u] ", dev, strm);
+    for (uint32_t i = 0; i < bytes; i++) putchar(gpc_ebcdic_to_host(e[i]));
+    putchar('\n');
+    fflush(stdout);
+    if (dev_type == 6u) {                  /* S series printer: keep the output as the P path does (LP_<port><trunk><strm>.txt there) */
+        static FILE *lp[16];
+        FILE **f = &lp[strm & 15u];
+        if (!*f) { char name[32]; snprintf(name, sizeof name, "LP_S%u.txt", strm); *f = fopen(name, "a"); }
+        if (*f) {
+            char last = 0;
+            for (uint32_t i = 0; i < bytes; i++) {
+                if (e[i] == 0x0Cu) { fputc('\f', *f); last = '\f'; }
+                else if (e[i] != 0x0Du) { last = gpc_ebcdic_to_host(e[i]); fputc(last, *f); }
+            }
+            if (last != '\n') fputc('\n', *f);     /* the S supervisor ends a record with its own NL */
+            fflush(*f);
+        }
+    }
 }
 
 /* ---- Operator console input from the host --------------------------------------------------------------
@@ -9940,6 +9980,9 @@ static bool oper_stdin_line(char *out, size_t size, bool *eof)
     return true;
 }
 
+bool cpu_oper_stdin_line(char *out, size_t size, bool *eof);
+bool cpu_oper_stdin_line(char *out, size_t size, bool *eof) { return oper_stdin_line(out, size, eof); }
+
 /* Called every few thousand beats: fetch the next host line, and advance the COMMAND / prompt / ENTER / read
  * sequence by one step when the guest is ready for it. */
 static void gpc_host_poll(system_t *sys)
@@ -10028,8 +10071,19 @@ static bool gpc_channel_flag(system_t *sys, uint32_t port, uint32_t trunk)
     return true;   /* a pending request was taken, even if its PAW form is unknown */
 }
 
+static bool cpu_remote_ipl_write(system_t *sys, uint32_t n, uint32_t val);
 static bool cpu_block2_write(system_t *sys, uint32_t n, uint32_t val)
 {
+    if (cpu_remote_ocp_reg(sys, n) && (n & 0xFFFFu) != 0x6014u) {
+        uint32_t *r = ocp_reg_by_port(sys, (n >> 22) & 3u, n & 0xFFu);
+        if (r) *r = val;
+        return true;
+    }
+    if ((n >> 24) == 0x42u) return cpu_remote_ipl_write(sys, n, val);
+    /* S series: the supervisor's REMOTE ACTIVATE (sup29gs.imp:4115) writes 0x80 to register 0x6014 of the other OCP's SCU port,
+     * 40000000 | port << 22 | 6014 (P2/P3 write 0x80 to 42P06014, P4 0x40000000 to 42P06016): start it from the restart state
+     * the caller has just copied to real 0x80. */
+    if ((n >> 24) == 0x40u && (n & 0xFFFFu) == 0x6014u) return cpu_remote_ipl_write(sys, n, val == 0x80u ? 0x100u : val);
     { uint32_t k_, r_; if (img_smac_decode(sys, n, &k_, &r_)) return cpu_smac_write(sys, n, val); }
     uint32_t reg = (n >> IMGB2_REG_SHIFT) & 0xFFu;
     /* The SAC registers in sheet 30's list carry no access annotation, and the
@@ -10109,11 +10163,13 @@ bool cpu_image_store_read(system_t *sys, uint32_t n, uint32_t *out)
      * bits 16-28 of a 40PT RR XX address are the port and the trunk.  Testing them
      * for zero would reject every block-2 location there is. */
     if (IMG_BLOCK(n) == 2u) {
+        if (getenv("VME_IMG_TRACE") && ((n >> 24) == 0x42u || ((n >> 24) == 0x4Cu && (n & 0xFFFFu) == 0x6A20u)))
+            fprintf(stderr, "[IMG] read  %08X  PC=%08X beat=%llu\n", n, sys->cpu->PC, (unsigned long long)sys->master_beats);
         if (!cpu_block2_read(sys, n, out)) {
             fprintf(stderr, "[CPU] image store read of 0x%08X: block 2 register "
                     "0x%02X is not one of sheet 30's 40PT/44P locations\n",
                     n, (n >> IMGB2_REG_SHIFT) & 0xFFu);
-            cpu_raise_trap(sys, VECT_PROGRAM_TRAP, sys->cpu.PC);
+            cpu_raise_trap(sys, VECT_PROGRAM_TRAP, sys->cpu->PC);
             return false;
         }
         return true;
@@ -10133,14 +10189,14 @@ bool cpu_image_store_read(system_t *sys, uint32_t n, uint32_t *out)
         }
         fprintf(stderr, "[CPU] image store read of 0x%08X: block 3 is the 64-bit "
                 "external block, whose register access protocol is not implemented\n", n);
-        cpu_raise_trap(sys, VECT_PROGRAM_TRAP, sys->cpu.PC);
+        cpu_raise_trap(sys, VECT_PROGRAM_TRAP, sys->cpu->PC);
         return false;
     }
     if (IMG_BLOCK(n) != 0u || IMG_RESERVED(n) != 0u) {
         fprintf(stderr, "[CPU] image store read of 0x%08X: block 1 is reserved or "
                 "the address has non-zero reserved bits; a non-existent location "
                 "is a program error (3.4)\n", n);
-        cpu_raise_trap(sys, VECT_PROGRAM_TRAP, sys->cpu.PC);
+        cpu_raise_trap(sys, VECT_PROGRAM_TRAP, sys->cpu->PC);
         return false;
     }
     if (IMG_SUBBLOCK(n) == 0x40u) {
@@ -10148,7 +10204,7 @@ bool cpu_image_store_read(system_t *sys, uint32_t n, uint32_t *out)
             fprintf(stderr, "[CPU] image store read of 0x%08X: sub-block 0x40 line "
                     "0x%02X is not one of the P4 registers EMAS names\n",
                     n, IMG_LINE(n));
-            cpu_raise_trap(sys, VECT_PROGRAM_TRAP, sys->cpu.PC);
+            cpu_raise_trap(sys, VECT_PROGRAM_TRAP, sys->cpu->PC);
             return false;
         }
         return true;
@@ -10157,7 +10213,7 @@ bool cpu_image_store_read(system_t *sys, uint32_t n, uint32_t *out)
         if (!cpu_sub63_read(sys, IMG_LINE(n), out)) {
             fprintf(stderr, "[CPU] image store read of 0x%08X: sheet 29 lists only "
                     "0x6300-0x6303 in sub-block 0x63\n", n);
-            cpu_raise_trap(sys, VECT_PROGRAM_TRAP, sys->cpu.PC);
+            cpu_raise_trap(sys, VECT_PROGRAM_TRAP, sys->cpu->PC);
             return false;
         }
         return true;
@@ -10168,14 +10224,20 @@ bool cpu_image_store_read(system_t *sys, uint32_t n, uint32_t *out)
          * says "Lines 0-16 can be read without access permission".  The check used
          * to be `!= IMG_RW`, which refused the read-only rows too. */
         img_access_t ra = img_ocp_access(IMG_LINE(n));
+        /* S series: lines 4 and 5 are the UTBR pair (the supervisor copies them from the other OCP, sup29gs.imp:955); plain storage. */
+        if ((IMG_LINE(n) == 0x04u || IMG_LINE(n) == 0x05u) && cpu_is_scu1(sys)) ra = IMG_RW;
         /* Register 0x09 (broadcast system error) is write-only on the sheet, but EMAS reads it (com40s.imp ISWORD2=(X'6009'),
          * then writes 0 "so the SE is not broadcast"): it reads as 0 here, which says no system error is pending. */
         if (IMG_LINE(n) == 0x09u) { *out = 0u; return true; }
+        /* Register 0x1D (report failure / retry reporting) is write-only on sheet 28, but the S-series CHOPSUPE's ITIMER reads it,
+         * ANDs a mask in and writes it back for a dual OCP (chop22bs.imp:2438-2446, `*LSS_(0+%B); *AND_I; *ST_(0+%B)`):
+         * it reads back what was last written. */
+        if (IMG_LINE(n) == 0x1Du && sys->ocps_configured >= 2u) { *out = sys->ocp.reg[0x1D]; return true; }
         if (ra == IMG_WONLY || ra == IMG_RESV || ra == IMG_UNDEF) {
             fprintf(stderr, "[CPU] image store read of OCP register 0x%02X "
                     "(0x%08X): no such register -- sheet 28 lists 0x00-0x24 as "
                     "defined\n", IMG_LINE(n), n);
-            cpu_raise_trap(sys, VECT_PROGRAM_TRAP, sys->cpu.PC);
+            cpu_raise_trap(sys, VECT_PROGRAM_TRAP, sys->cpu->PC);
             return false;
         }
         /* PSD 3.5.1: "Lines 0-16 can be read without access permission", and
@@ -10188,28 +10250,28 @@ bool cpu_image_store_read(system_t *sys, uint32_t n, uint32_t *out)
         fprintf(stderr, "[CPU] image store read of 0x%08X: sub-block 0x%02X is not "
                 "this machine's layout (block 0 sub-blocks 0 and 0x60 are "
                 "implemented)\n", n, IMG_SUBBLOCK(n));
-        cpu_raise_trap(sys, VECT_PROGRAM_TRAP, sys->cpu.PC);
+        cpu_raise_trap(sys, VECT_PROGRAM_TRAP, sys->cpu->PC);
         return false;
     }
     if (img_line_access(IMG_LINE(n)) == IMG_RESV) {
         fprintf(stderr, "[CPU] image store read of line %u: no such line in block 0 "
                 "sub-block 0 (3.5.1 lists 0-16) -- program error\n", IMG_LINE(n));
-        cpu_raise_trap(sys, VECT_PROGRAM_TRAP, sys->cpu.PC);
+        cpu_raise_trap(sys, VECT_PROGRAM_TRAP, sys->cpu->PC);
         return false;
     }
     switch (IMG_LINE(n)) {
-        case 0:  *out = sys->cpu.LNB;  return true;   /* SSN/LNB */
-        case 1:  *out = sys->cpu.PSR;  return true;
-        case 2:  *out = sys->cpu.PC;   return true;
-        case 3:  *out = sys->cpu.SSR;  return true;
-        case 4:  *out = sys->cpu.SF;   return true;   /* SSN/SF */
-        case 5:  *out = sys->cpu.IT;   return true;
-        case 6:  *out = sys->cpu.IC;   return true;
-        case 7:  *out = sys->cpu.CTB;  return true;
-        case 8:  *out = sys->cpu.XNB;  return true;
-        case 9:  *out = sys->cpu.B;    return true;
-        case 10: *out = sys->cpu.DR;   return true;   /* DR0 = DR(0-31) */
-        case 11: *out = sys->cpu.DR_HI; return true;  /* DR1 = DR(32-63) */
+        case 0:  *out = sys->cpu->LNB;  return true;   /* SSN/LNB */
+        case 1:  *out = sys->cpu->PSR;  return true;
+        case 2:  *out = sys->cpu->PC;   return true;
+        case 3:  *out = sys->cpu->SSR;  return true;
+        case 4:  *out = sys->cpu->SF;   return true;   /* SSN/SF */
+        case 5:  *out = sys->cpu->IT;   return true;
+        case 6:  *out = sys->cpu->IC;   return true;
+        case 7:  *out = sys->cpu->CTB;  return true;
+        case 8:  *out = sys->cpu->XNB;  return true;
+        case 9:  *out = sys->cpu->B;    return true;
+        case 10: *out = sys->cpu->DR;   return true;   /* DR0 = DR(0-31) */
+        case 11: *out = sys->cpu->DR_HI; return true;  /* DR1 = DR(32-63) */
         /* 12-15 are A0-A3, the four 32-bit portions of the 128-bit accumulator
          * REGISTER (PSD 3.1.6/3.5.1, "A0 = leftmost 32 bits ... A3 = rightmost 32
          * bits of accumulator register (NOT ACC)").  PSD 3.1.6: "ACC is right
@@ -10224,8 +10286,8 @@ bool cpu_image_store_read(system_t *sys, uint32_t n, uint32_t *out)
         case 13: *out = 0u; return true;               /* A1, bits 32-63 */
         /* ACC (our field) is the MORE significant word, so A2 (the HIGH word) is ACC
          * and A3 (the LOW word) is ACC_HI -- the reverse of when ACC was the LOW word. */
-        case 14: *out = sys->cpu.ACC;    return true;  /* A2 = ACC bits 0-31 */
-        case 15: *out = sys->cpu.ACC_HI; return true;  /* A3 = ACC bits 32-63 */
+        case 14: *out = sys->cpu->ACC;    return true;  /* A2 = ACC bits 0-31 */
+        case 15: *out = sys->cpu->ACC_HI; return true;  /* A3 = ACC bits 32-63 */
         /* Line 16, processor characteristics.  PSD sheet 27 splits it into four
          * bytes and EMAS branches on two of them within a few instructions of
          * IPL, so it is a real location and not a spare. */
@@ -10293,17 +10355,19 @@ bool cpu_image_store_write(system_t *sys, uint32_t n, uint64_t val)
          * service loop after `LSS X'382E'; ST (3)` has left ISR/DGW clear, and does not touch SSR first. */
         const uint32_t b2reg = (n >> IMGB2_REG_SHIFT) & 0xFFu;
         const bool ordinary = (b2reg == 0x00u || b2reg == 0x08u) &&
-                              (sys->cpu.PSR & (PSR_PRIV_MASK << PSR_PRIV_SHIFT)) != 0u;
+                              (sys->cpu->PSR & (PSR_PRIV_MASK << PSR_PRIV_SHIFT)) != 0u;
         if (!ordinary && !img_access_permitted(sys)) {
             fprintf(stderr, "[CPU] image store write to block 2 location 0x%08X "
                     "without PRIV (PSR 13) and ISR (SSR 8) and DGW (SSR 7)\n", n);
-            cpu_raise_trap(sys, VECT_PROGRAM_TRAP, sys->cpu.PC);
+            cpu_raise_trap(sys, VECT_PROGRAM_TRAP, sys->cpu->PC);
             return false;
         }
+        if (getenv("VME_IMG_TRACE") && ((n >> 24) == 0x42u || (n >> 24) == 0x4Cu))
+            fprintf(stderr, "[IMG] write %08X = %08X  PC=%08X beat=%llu\n", n, (uint32_t)val, sys->cpu->PC, (unsigned long long)sys->master_beats);
         if (!cpu_block2_write(sys, n, (uint32_t)val)) {
             fprintf(stderr, "[CPU] image store write to block 2 location 0x%08X: "
                     "read only per sheet 30, or not a location it defines\n", n);
-            cpu_raise_trap(sys, VECT_PROGRAM_TRAP, sys->cpu.PC);
+            cpu_raise_trap(sys, VECT_PROGRAM_TRAP, sys->cpu->PC);
             return false;
         }
         return true;
@@ -10318,14 +10382,14 @@ bool cpu_image_store_write(system_t *sys, uint32_t n, uint64_t val)
         }
         fprintf(stderr, "[CPU] image store write to 0x%08X: block 3 is the 64-bit "
                 "external block, whose register access protocol is not implemented\n", n);
-        cpu_raise_trap(sys, VECT_PROGRAM_TRAP, sys->cpu.PC);
+        cpu_raise_trap(sys, VECT_PROGRAM_TRAP, sys->cpu->PC);
         return false;
     }
     if (IMG_BLOCK(n) != 0u || IMG_RESERVED(n) != 0u) {
         fprintf(stderr, "[CPU] image store write to 0x%08X: block 1 is reserved or "
                 "the address has non-zero reserved bits; a non-existent location "
                 "is a program error (3.4)\n", n);
-        cpu_raise_trap(sys, VECT_PROGRAM_TRAP, sys->cpu.PC);
+        cpu_raise_trap(sys, VECT_PROGRAM_TRAP, sys->cpu->PC);
         return false;
     }
     if (IMG_SUBBLOCK(n) == 0x40u) {
@@ -10333,13 +10397,13 @@ bool cpu_image_store_write(system_t *sys, uint32_t n, uint64_t val)
             fprintf(stderr, "[CPU] image store write to sub-block 0x40 line 0x%02X "
                     "without PRIV (PSR 13) and ISR (SSR 8) and DGW (SSR 7)\n",
                     IMG_LINE(n));
-            cpu_raise_trap(sys, VECT_PROGRAM_TRAP, sys->cpu.PC);
+            cpu_raise_trap(sys, VECT_PROGRAM_TRAP, sys->cpu->PC);
             return false;
         }
         if (!cpu_sub40_write(sys, IMG_LINE(n), (uint32_t)val)) {
             fprintf(stderr, "[CPU] image store write to sub-block 0x40 line 0x%02X: "
                     "not a register EMAS names\n", IMG_LINE(n));
-            cpu_raise_trap(sys, VECT_PROGRAM_TRAP, sys->cpu.PC);
+            cpu_raise_trap(sys, VECT_PROGRAM_TRAP, sys->cpu->PC);
             return false;
         }
         return true;
@@ -10349,23 +10413,29 @@ bool cpu_image_store_write(system_t *sys, uint32_t n, uint64_t val)
     if (IMG_SUBBLOCK(n) == 0x63u) {
         fprintf(stderr, "[CPU] image store write to 0x%08X: sub-block 0x63 is read "
                 "only (sheet 29)\n", n);
-        cpu_raise_trap(sys, VECT_PROGRAM_TRAP, sys->cpu.PC);
+        cpu_raise_trap(sys, VECT_PROGRAM_TRAP, sys->cpu->PC);
         return false;
     }
     if (IMG_SUBBLOCK(n) == 0x60u) {
+        /* An S series (SCU1) OCP: CHOPSUPE's S start-up writes 0x602B ("unset selective masks", chop22bs.imp) and com40s
+         * writes 0x602A (selective inhibit SSR).  Sheet 28 does not define them, so a P-series OCP faults on them, as
+         * before; on SCU1 they are accepted and ignored (the masks they set are not modelled). */
+        if (cpu_is_scu1(sys) && (IMG_LINE(n) == 0x2Au || IMG_LINE(n) == 0x2Bu)) return true;
         img_access_t oa = img_ocp_access(IMG_LINE(n));
+        /* S series: lines 4 and 5 are the UTBR pair (the supervisor copies them from the other OCP, sup29gs.imp:955); plain storage. */
+        if ((IMG_LINE(n) == 0x04u || IMG_LINE(n) == 0x05u) && cpu_is_scu1(sys)) oa = IMG_RW;
         if (oa == IMG_RESV || oa == IMG_UNDEF) {
             fprintf(stderr, "[CPU] image store write to OCP register 0x%02X "
                     "(0x%08X): no such register -- sheet 28 defines 0x00-0x24\n",
                     IMG_LINE(n), n);
-            cpu_raise_trap(sys, VECT_PROGRAM_TRAP, sys->cpu.PC);
+            cpu_raise_trap(sys, VECT_PROGRAM_TRAP, sys->cpu->PC);
             return false;
         }
         if (oa == IMG_RDONLY) {
             fprintf(stderr, "[CPU] image store write to OCP register 0x%02X, which "
                     "is read only (3.4: 'write to read only ... leads to a program "
                     "error interrupt')\n", IMG_LINE(n));
-            cpu_raise_trap(sys, VECT_PROGRAM_TRAP, sys->cpu.PC);
+            cpu_raise_trap(sys, VECT_PROGRAM_TRAP, sys->cpu->PC);
             return false;
         }
         /* The ordinary control registers -- hooter, system interrupt, RTC X/Y/Z, clock module -- are written by
@@ -10378,20 +10448,23 @@ bool cpu_image_store_write(system_t *sys, uint32_t n, uint64_t val)
         /* 0x10/0x11 are dboot's OLAYS descriptor: `LSS.G &OLAYS` / `ST.G &OLAYS`
          * (dboot22s.asm:380-398) move BOTH words as one 64-bit pair, under the bare
          * SSL mask, exactly like the registers above -- so PRIV alone admits them. */
-        const bool ocp_ordinary = (ol <= 0x03u || ol == 0x08u || ol == 0x0Au || (ol >= 0x0Cu && ol <= 0x11u)) &&
-                                  (sys->cpu.PSR & (PSR_PRIV_MASK << PSR_PRIV_SHIFT)) != 0u;
+        /* An S series (SCU1) CHOPSUPE also drives the display lights (0x6016, `LIGHTS`) from code that runs with a bare SSR
+         * mask, so there PRIV alone admits 0x16/0x17 too. */
+        const bool ocp_ordinary = (ol <= 0x03u || ol == 0x08u || ol == 0x0Au || (ol >= 0x0Cu && ol <= 0x11u) ||
+                                   (cpu_is_scu1(sys) && (ol == 0x16u || ol == 0x17u))) &&
+                                  (sys->cpu->PSR & (PSR_PRIV_MASK << PSR_PRIV_SHIFT)) != 0u;
         if (!ocp_ordinary && !img_access_permitted(sys)) {
             fprintf(stderr, "[CPU] image store write to OCP register 0x%02X "
                     "without PRIV (PSR 13) and ISR (SSR 8) and DGW (SSR 7) -- "
                     "9.1 requires all three\n", IMG_LINE(n));
-            cpu_raise_trap(sys, VECT_PROGRAM_TRAP, sys->cpu.PC);
+            cpu_raise_trap(sys, VECT_PROGRAM_TRAP, sys->cpu->PC);
             return false;
         }
         if (IMG_LINE(n) == 0x0Cu || IMG_LINE(n) == 0x0Du || IMG_LINE(n) == 0x0Eu) rtc_register_write(sys, IMG_LINE(n), (uint32_t)val);
         if (!cpu_ocp_block_write(sys, IMG_LINE(n), (uint32_t)val)) {
             fprintf(stderr, "[CPU] image store write to OCP register 0x%02X did "
                     "not complete\n", IMG_LINE(n));
-            cpu_raise_trap(sys, VECT_PROGRAM_TRAP, sys->cpu.PC);
+            cpu_raise_trap(sys, VECT_PROGRAM_TRAP, sys->cpu->PC);
             return false;
         }
         return true;
@@ -10400,20 +10473,24 @@ bool cpu_image_store_write(system_t *sys, uint32_t n, uint64_t val)
         fprintf(stderr, "[CPU] image store write to 0x%08X: sub-block 0x%02X is not "
                 "this machine's layout (block 0 sub-blocks 0 and 0x60 are "
                 "implemented)\n", n, IMG_SUBBLOCK(n));
-        cpu_raise_trap(sys, VECT_PROGRAM_TRAP, sys->cpu.PC);
+        cpu_raise_trap(sys, VECT_PROGRAM_TRAP, sys->cpu->PC);
         return false;
     }
     img_access_t a = img_line_access(IMG_LINE(n));
     if (a == IMG_RESV) {
         fprintf(stderr, "[CPU] image store write to line %u: no such line (3.5.1 "
                 "lists 0-16) -- program error\n", IMG_LINE(n));
-        cpu_raise_trap(sys, VECT_PROGRAM_TRAP, sys->cpu.PC);
+        cpu_raise_trap(sys, VECT_PROGRAM_TRAP, sys->cpu->PC);
         return false;
     }
+    /* ONOFF (chop22bs.imp:3895) reads an ISAS table word and read-modify-writes the image store address in its low half.
+     * The S2 table (2956) has 0 for "inhibit retry reports", so CHOPSUPE reads and writes back image store address 0.
+     * The value written is the value read, so on an S series (SCU1) that write is accepted as a no-op. */
+    if (a == IMG_RDONLY && IMG_LINE(n) == 0u && IMG_SUBBLOCK(n) == 0u && cpu_is_scu1(sys)) return true;
     if (a == IMG_RDONLY) {
         fprintf(stderr, "[CPU] image store write to line %u, which 3.5.1 marks READ "
                 "ONLY -- program error\n", IMG_LINE(n));
-        cpu_raise_trap(sys, VECT_PROGRAM_TRAP, sys->cpu.PC);
+        cpu_raise_trap(sys, VECT_PROGRAM_TRAP, sys->cpu->PC);
         return false;
     }
     /* 9.1's three-bit gate, not PRIV alone.  See img_access_permitted().
@@ -10425,19 +10502,19 @@ bool cpu_image_store_write(system_t *sys, uint32_t n, uint64_t val)
      * loop run.  So the SSR's lock needs PRIV only; the director sets DGW and ISR (`*OR_X'01800000'`) before
      * writing the OTHER locations, which keep the three-bit gate. */
     bool ssr_priv_only = (IMG_LINE(n) <= 16u) &&
-                         (sys->cpu.PSR & (PSR_PRIV_MASK << PSR_PRIV_SHIFT)) != 0u;
+                         (sys->cpu->PSR & (PSR_PRIV_MASK << PSR_PRIV_SHIFT)) != 0u;
     if (!ssr_priv_only && !img_access_permitted(sys)) {
         fprintf(stderr, "[CPU] image store write to line %u without PRIV (PSR bit "
                 "13) and ISR (SSR 8) and DGW (SSR 7) -- 9.1 requires all three, and "
                 "3.4 makes a wrong privilege a program error\n", IMG_LINE(n));
-        cpu_raise_trap(sys, VECT_PROGRAM_TRAP, sys->cpu.PC);
+        cpu_raise_trap(sys, VECT_PROGRAM_TRAP, sys->cpu->PC);
         return false;
     }
     switch (IMG_LINE(n)) {
-        case 1: sys->cpu.PSR  = val; return true;
+        case 1: sys->cpu->PSR  = val; return true;
         case 3: return cpu_set_ssr(sys, val);
-        case 5: sys->cpu.IT   = val; return true;
-        case 6: sys->cpu.IC   = val; return true;
+        case 5: sys->cpu->IT   = val; return true;
+        case 6: sys->cpu->IC   = val; return true;
         default: return false;
     }
 }
@@ -10448,15 +10525,18 @@ bool cpu_image_store_write(system_t *sys, uint32_t n, uint64_t val)
 static uint32_t cpu_dr_plus_var(system_t *sys, uint32_t var_addr)
 {
     uint32_t v = mem_read32_acr(sys, var_addr, cpu_get_acr(sys));
-    uint8_t sz = desc_size_of(sys->cpu.DR);
-    sys->cpu.insn_item = (sz == 3u) ? 1u : (sz == 4u) ? 2u : 4u;
+    uint8_t sz = desc_size_of(sys->cpu->DR);
+    sys->cpu->insn_item = (sz == 3u) ? 1u : (sz == 4u) ? 2u : 4u;
     /* A vector of 1-bit items, as in cpu_indirect_desc: the value is a bit number (IOCP's `LSS (DR+EP)`). */
-    if (sz == 0u && (sys->cpu.DR >> 30) == 0u && (sys->cpu.DR & 0x00FFFFFFu) != 0u && !(sys->cpu.DR & DESC_USC_BIT)) {
-        if (!cpu_modifier_in_bound(sys, sys->cpu.DR, v, "(DR+var)")) sys->cpu.bound_fault = true;
-        sys->cpu.insn_item = (uint8_t)(ITEM_BIT + (v & 7u));
+    if (sz == 0u && (sys->cpu->DR >> 30) == 0u && (sys->cpu->DR & 0x00FFFFFFu) != 0u && !(sys->cpu->DR & DESC_USC_BIT)) {
+        if (!cpu_modifier_in_bound(sys, sys->cpu->DR, v, "(DR+var)")) sys->cpu->bound_fault = true;
+        sys->cpu->insn_item = (uint8_t)(ITEM_BIT + (v & 7u));
         v >>= 3;
     }
-    return sys->cpu.DR_HI + v;
+    /* Scaled by the item size, as `(DR+TOS)` below is (PSD 2.5.1 6.2).  Byte vectors, which every earlier witness used, are unaffected;
+     * stboot1s's `LSS.D CFGTX` indexes a table of WORDS (CFGTX = DCUPORT*2+3) and needs the scaling to find its entry. */
+    const unsigned shift = (sys->cpu->DR & DESC_USC_BIT) || sz < 4u || sz > 7u ? 0u : (unsigned)sz - 3u;
+    return sys->cpu->DR_HI + (v << shift);
 }
 
 
@@ -10465,11 +10545,11 @@ static uint32_t cpu_dr_plus_var(system_t *sys, uint32_t var_addr)
  * this used to add DR's type word to the stack ADDRESS. */
 static uint32_t cpu_dr_plus_tos(system_t *sys)
 {
-    const uint32_t v = mem_read32_acr(sys, sys->cpu.TOS, cpu_get_acr(sys));
-    const uint8_t sz = desc_size_of(sys->cpu.DR);
-    sys->cpu.insn_item = (sz == 3u) ? 1u : (sz == 4u) ? 2u : 4u;
-    const unsigned shift = (sys->cpu.DR & DESC_USC_BIT) || sz < 4u || sz > 7u ? 0u : (unsigned)sz - 3u;
-    return sys->cpu.DR_HI + (v << shift);
+    const uint32_t v = mem_read32_acr(sys, sys->cpu->TOS, cpu_get_acr(sys));
+    const uint8_t sz = desc_size_of(sys->cpu->DR);
+    sys->cpu->insn_item = (sz == 3u) ? 1u : (sz == 4u) ? 2u : 4u;
+    const unsigned shift = (sys->cpu->DR & DESC_USC_BIT) || sz < 4u || sz > 7u ? 0u : (unsigned)sz - 3u;
+    return sys->cpu->DR_HI + (v << shift);
 }
 
 
@@ -10483,7 +10563,7 @@ static addr_form_t cpu_decode_operand_short(system_t *sys, uint32_t insn,
         /* `.L n` names the CONTENTS of the item at LNB+n, not the address.  The
          * address is still put in insn_addr so a handler can read it; what tells
          * the handler to read rather than to name is the returned FORM. */
-        case 1: *out_addr = sys->cpu.LNB + (n << 2); return ADDR_LN;
+        case 1: *out_addr = sys->cpu->LNB + (n << 2); return ADDR_LN;
         /* `.IL n`: "INDIRECT access to the final operand via a descriptor stored at
          * LNB + n" (PSD 2.5.1 6.3.2 / SFL.md 5.1).  The descriptor is RESOLVED here,
          * through the same helper the k"=2/k'=2 row of the fig-6 matrix uses, so
@@ -10494,7 +10574,7 @@ static addr_form_t cpu_decode_operand_short(system_t *sys, uint32_t insn,
          * The returned FORM is what tells a handler to read rather than to name; the
          * address is the item the descriptor points at, which is what
          * insn_operand_addr() hands back. */
-        case 2: *out_addr = cpu_indirect_item(sys, sys->cpu.LNB + (n << 2), false);
+        case 2: *out_addr = cpu_indirect_item(sys, sys->cpu->LNB + (n << 2), false);
                 return ADDR_ILN;
         default: *out_addr = n; return ADDR_UNASSIGNED;   /* k = 3: not short */
     }
@@ -10541,7 +10621,7 @@ addr_form_t cpu_decode_operand(system_t *sys, uint32_t insn,
                                  uint8_t kprime, uint8_t kdouble,
                                  uint32_t *out_addr)
 {
-    sys->cpu.insn_item = 0;
+    sys->cpu->insn_item = 0;
     /* TERTIARY HAS NO FORM.  Its condition mask sits in bits 21-24, which is exactly
      * where k/k'/k" live, so decoding a jump's k' and k" reads the mask.  That has
      * been harmless only because nothing acted on the result -- the moment a form
@@ -10556,7 +10636,7 @@ addr_form_t cpu_decode_operand(system_t *sys, uint32_t insn,
      * and what a secondary operand address *should* be is not stated in fig 12, so
      * this stays an explicit accident rather than becoming a silent behaviour change.
      * See ORDER-CODE.md. */
-    if (sys->cpu.insn_type == INSN_TYPE_TERTIARY) {
+    if (sys->cpu->insn_type == INSN_TYPE_TERTIARY) {
         *out_addr = 0u;
         return ADDR_UNASSIGNED;
     }
@@ -10580,7 +10660,7 @@ addr_form_t cpu_decode_operand(system_t *sys, uint32_t insn,
      *
      * `n` used to be read from bits 6-0 of the WORD, which for a short instruction is
      * the next instruction rather than the operand field (word bits 22-16). */
-    if (sys->cpu.insn_type == INSN_TYPE_PRIMARY && INSN_K(insn) != K_FURTHER)
+    if (sys->cpu->insn_type == INSN_TYPE_PRIMARY && INSN_K(insn) != K_FURTHER)
         return cpu_decode_operand_short(sys, insn, out_addr);
 
     switch (kdouble) {
@@ -10607,25 +10687,25 @@ addr_form_t cpu_decode_operand(system_t *sys, uint32_t insn,
                  * cpu_desc_addr_scaled() helper; the decode path applies the scaling
                  * inline because DR is the descriptor and N is the modifier. */
                 case 1: {
-                    uint32_t dr_lo = sys->cpu.DR;
+                    uint32_t dr_lo = sys->cpu->DR;
                     /* `mn.D N` adds the literal N as a modifier, so 8.1's bound
                      * check applies here too (BCI clear, type 0/2). */
-                    if (!cpu_modifier_in_bound(sys, dr_lo, n, "(DR+N)")) sys->cpu.bound_fault = true;
+                    if (!cpu_modifier_in_bound(sys, dr_lo, n, "(DR+N)")) sys->cpu->bound_fault = true;
                     *out_addr = (dr_lo & DESC_USC_BIT)
-                              ? (sys->cpu.DR_HI + n)
-                              : (sys->cpu.DR_HI + modd_scaled((int32_t)n, desc_size_of(dr_lo)));
+                              ? (sys->cpu->DR_HI + n)
+                              : (sys->cpu->DR_HI + modd_scaled((int32_t)n, desc_size_of(dr_lo)));
                     /* The item is as wide as DR says: a byte descriptor (size 3) names a BYTE, a size-4 one a
                      * halfword.  The indirect forms already set this; without it `LB (DR+1)` read a whole word
                      * (CHOPSUPE's G_DEVTYPE came out as 0x0B00000B). */
                     { uint8_t sz = desc_size_of(dr_lo);
-                      sys->cpu.insn_item = (sz == 3u) ? 1u : (sz == 4u) ? 2u : 4u;
+                      sys->cpu->insn_item = (sz == 3u) ? 1u : (sz == 4u) ? 2u : 4u;
                       /* A STRING descriptor (type 1) of one or two bytes, as `LDTB X'58000002'; LDA field` builds for a
                        * halfword record field, names an item as long as its bound: `LB (DR+6)` on it reads the two bytes
                        * as one right-justified number (the supervisor's STORE(i)_FLINK), not the byte at +6. */
                       if ((dr_lo >> 30) == 1u) {
                           uint32_t bd = dr_lo & 0x00FFFFFFu;
-                          if (bd == 1u) sys->cpu.insn_item = 1u; else if (bd == 2u) sys->cpu.insn_item = 2u;
-                          else if (bd == 4u) sys->cpu.insn_item = ITEM_STR4;
+                          if (bd == 1u) sys->cpu->insn_item = 1u; else if (bd == 2u) sys->cpu->insn_item = 2u;
+                          else if (bd == 4u) sys->cpu->insn_item = ITEM_STR4;
                       } }
                     return ADDR_DR;
                 }
@@ -10640,13 +10720,13 @@ addr_form_t cpu_decode_operand(system_t *sys, uint32_t insn,
                  * decode returns an ADDRESS and an image store location is not one.
                  * See "the image store needs a new operand delivery" there. */
                 case 2:
-                    if (sys->cpu.insn_type == INSN_TYPE_PRIMARY) {
-                        sys->cpu.is_operand_loc   = n;
-                        sys->cpu.is_operand_valid = true;
+                    if (sys->cpu->insn_type == INSN_TYPE_PRIMARY) {
+                        sys->cpu->is_operand_loc   = n;
+                        sys->cpu->is_operand_valid = true;
                         *out_addr = CPU_VA_INVALID;
                         return ADDR_IS;
                     }
-                    *out_addr = mem_read32_acr(sys, sys->cpu.DR + n, cpu_get_acr(sys)); return ADDR_IS;
+                    *out_addr = mem_read32_acr(sys, sys->cpu->DR + n, cpu_get_acr(sys)); return ADDR_IS;
                 /* k" = 0, k' = 3 is `*mn.GB N` = "IS location B" (fig 7 sheet 1.9),
                  * and 1.11 (p21 sheet 1.16) names the pair "I.S. location N" and
                  * "I.S. location B" as the IMAGE STORE formats, adding that the B
@@ -10671,29 +10751,29 @@ addr_form_t cpu_decode_operand(system_t *sys, uint32_t insn,
                  * handler resolves it.  *out_addr is CPU_VA_INVALID -- unreachable --
                  * so anything that ignores the latch fails instead of touching cell 0. */
                 case 3:
-                    if (sys->cpu.insn_type == INSN_TYPE_PRIMARY) {
-                        sys->cpu.is_operand_loc   = sys->cpu.B;
-                        sys->cpu.is_operand_valid = true;
+                    if (sys->cpu->insn_type == INSN_TYPE_PRIMARY) {
+                        sys->cpu->is_operand_loc   = sys->cpu->B;
+                        sys->cpu->is_operand_valid = true;
                         *out_addr = CPU_VA_INVALID;
                         return ADDR_ISB;
                     }
-                    *out_addr = mem_read32_acr(sys, sys->cpu.DR + n, cpu_get_acr(sys)) + n; return ADDR_ISB;
+                    *out_addr = mem_read32_acr(sys, sys->cpu->DR + n, cpu_get_acr(sys)) + n; return ADDR_ISB;
             }
             break;
         case 2:
             switch (kprime) {
-                case 0: *out_addr = sys->cpu.LNB + (n << 2); return ADDR_LNB;
-                case 1: *out_addr = cpu_dr_plus_var(sys, sys->cpu.LNB + (n << 2)); return ADDR_DR_LNB;
-                case 2: *out_addr = cpu_indirect_item(sys, sys->cpu.LNB + (n << 2), false); return ADDR_LNB_INDIRECT;
-                case 3: *out_addr = cpu_indirect_item(sys, sys->cpu.LNB + (n << 2), true); return ADDR_LNB_INDIRECT_B;
+                case 0: *out_addr = sys->cpu->LNB + (n << 2); return ADDR_LNB;
+                case 1: *out_addr = cpu_dr_plus_var(sys, sys->cpu->LNB + (n << 2)); return ADDR_DR_LNB;
+                case 2: *out_addr = cpu_indirect_item(sys, sys->cpu->LNB + (n << 2), false); return ADDR_LNB_INDIRECT;
+                case 3: *out_addr = cpu_indirect_item(sys, sys->cpu->LNB + (n << 2), true); return ADDR_LNB_INDIRECT_B;
             }
             break;
         case 3:
             switch (kprime) {
-                case 0: *out_addr = sys->cpu.XNB + (n << 2); return ADDR_XNB;
-                case 1: *out_addr = cpu_dr_plus_var(sys, sys->cpu.XNB + (n << 2)); return ADDR_DR_XNB;
-                case 2: *out_addr = cpu_indirect_item(sys, sys->cpu.XNB + (n << 2), false); return ADDR_XNB_INDIRECT;
-                case 3: *out_addr = cpu_indirect_item(sys, sys->cpu.XNB + (n << 2), true); return ADDR_XNB_INDIRECT_B;
+                case 0: *out_addr = sys->cpu->XNB + (n << 2); return ADDR_XNB;
+                case 1: *out_addr = cpu_dr_plus_var(sys, sys->cpu->XNB + (n << 2)); return ADDR_DR_XNB;
+                case 2: *out_addr = cpu_indirect_item(sys, sys->cpu->XNB + (n << 2), false); return ADDR_XNB_INDIRECT;
+                case 3: *out_addr = cpu_indirect_item(sys, sys->cpu->XNB + (n << 2), true); return ADDR_XNB_INDIRECT_B;
             }
             break;
         case 4:
@@ -10716,7 +10796,7 @@ addr_form_t cpu_decode_operand(system_t *sys, uint32_t insn,
             {
                 int32_t pn = (int32_t)(n & 0x3FFFFu);
                 if (pn & 0x20000) pn -= 0x40000;
-                uint32_t pc_rel = (uint32_t)((int32_t)sys->cpu.PC + 2 * pn);
+                uint32_t pc_rel = (uint32_t)((int32_t)sys->cpu->PC + 2 * pn);
                 switch (kprime) {
                     case 0: *out_addr = pc_rel; return ADDR_PC;
                     case 1: *out_addr = cpu_dr_plus_var(sys, pc_rel); return ADDR_DR_PC;
@@ -10727,30 +10807,30 @@ addr_form_t cpu_decode_operand(system_t *sys, uint32_t insn,
             break;
         case 5:
             switch (kprime) {
-                case 0: *out_addr = sys->cpu.CTB + (n << 2); return ADDR_CTB;
-                case 1: *out_addr = cpu_dr_plus_var(sys, sys->cpu.CTB + (n << 2)); return ADDR_DR_CTB;
-                case 2: *out_addr = cpu_indirect_item(sys, sys->cpu.CTB + (n << 2), false); return ADDR_CTB_INDIRECT;
-                case 3: *out_addr = cpu_indirect_item(sys, sys->cpu.CTB + (n << 2), true); return ADDR_CTB_INDIRECT_B;
+                case 0: *out_addr = sys->cpu->CTB + (n << 2); return ADDR_CTB;
+                case 1: *out_addr = cpu_dr_plus_var(sys, sys->cpu->CTB + (n << 2)); return ADDR_DR_CTB;
+                case 2: *out_addr = cpu_indirect_item(sys, sys->cpu->CTB + (n << 2), false); return ADDR_CTB_INDIRECT;
+                case 3: *out_addr = cpu_indirect_item(sys, sys->cpu->CTB + (n << 2), true); return ADDR_CTB_INDIRECT_B;
             }
             break;
         case 6:
             switch (kprime) {
-                case 0: *out_addr = sys->cpu.TOS; return ADDR_TOS;
+                case 0: *out_addr = sys->cpu->TOS; return ADDR_TOS;
                 case 1: *out_addr = cpu_dr_plus_tos(sys); return ADDR_DR_TOS;
-                case 2: *out_addr = cpu_indirect_item(sys, sys->cpu.TOS, false); return ADDR_TOS_INDIRECT;
-                case 3: *out_addr = cpu_indirect_item(sys, sys->cpu.TOS, true); return ADDR_TOS_INDIRECT_B;
+                case 2: *out_addr = cpu_indirect_item(sys, sys->cpu->TOS, false); return ADDR_TOS_INDIRECT;
+                case 3: *out_addr = cpu_indirect_item(sys, sys->cpu->TOS, true); return ADDR_TOS_INDIRECT_B;
             }
             break;
         case 7:
             switch (kprime) {
-                case 0: *out_addr = sys->cpu.B; return ADDR_B;
+                case 0: *out_addr = sys->cpu->B; return ADDR_B;
                 case 1: {   /* (DR+B): the item is as wide as DR says, as for the other DR forms */
-                    *out_addr = sys->cpu.DR_HI + sys->cpu.B;
-                    { uint32_t bnd = sys->cpu.DR & 0x00FFFFFFu;
-                      if ((sys->cpu.DR >> 30) == 1u && bnd == 2u) sys->cpu.insn_item = 2u;   /* a 2-byte string (X'58000002'): right-justified halfword */
-                      else if ((sys->cpu.DR >> 30) == 1u && bnd == 4u) sys->cpu.insn_item = ITEM_STR4;
-                      else { uint8_t sz = desc_size_of(sys->cpu.DR);
-                             sys->cpu.insn_item = (sz == 3u) ? 1u : (sz == 4u) ? 2u : 4u; } }
+                    *out_addr = sys->cpu->DR_HI + sys->cpu->B;
+                    { uint32_t bnd = sys->cpu->DR & 0x00FFFFFFu;
+                      if ((sys->cpu->DR >> 30) == 1u && bnd == 2u) sys->cpu->insn_item = 2u;   /* a 2-byte string (X'58000002'): right-justified halfword */
+                      else if ((sys->cpu->DR >> 30) == 1u && bnd == 4u) sys->cpu->insn_item = ITEM_STR4;
+                      else { uint8_t sz = desc_size_of(sys->cpu->DR);
+                             sys->cpu->insn_item = (sz == 3u) ? 1u : (sz == 4u) ? 2u : 4u; } }
                     return ADDR_DR_B;
                 }
                 case 2: *out_addr = cpu_indirect_dr(sys, false); return ADDR_B_INDIRECT;
@@ -10790,10 +10870,10 @@ addr_form_t cpu_decode_operand(system_t *sys, uint32_t insn,
                      * at address B).  Only a DR that holds no descriptor at all (all zero: reset
                      * state, nothing loaded) leaves B as a plain word address, which is what the
                      * `(0+%B)` spelling means. */
-                    if (sys->cpu.insn_type == INSN_TYPE_PRIMARY &&
-                        ((sys->cpu.DR == 0u && sys->cpu.DR_HI == 0u) ||
-                         (sys->cpu.B >= 0x40000000u && sys->cpu.B < 0x80000000u))) {
-                        *out_addr = sys->cpu.B;
+                    if (sys->cpu->insn_type == INSN_TYPE_PRIMARY &&
+                        ((sys->cpu->DR == 0u && sys->cpu->DR_HI == 0u) ||
+                         (sys->cpu->B >= 0x40000000u && sys->cpu->B < 0x80000000u))) {
+                        *out_addr = sys->cpu->B;
                         return ADDR_B_ITEM;
                     }
                     *out_addr = cpu_indirect_dr(sys, true);
@@ -11077,16 +11157,16 @@ void cpu_build_opcode_matrix(system_t *sys) {
 }
 
 void cpu_init(system_t *sys) {
-    memset(&sys->cpu, 0, sizeof(sys->cpu));
-    sys->cpu.PC = 0;
-    sys->cpu.SP = 0x00003000;
-    sys->cpu.LNB = 0x00003000;
-    sys->cpu.SF = 0x00003000;
+    memset(sys->cpus, 0, sizeof sys->cpus); sys->cpu = &sys->cpus[0]; sys->cur_ocp = 0; sys->num_ocps = 1;
+    sys->cpu->PC = 0;
+    sys->cpu->SP = 0x00003000;
+    sys->cpu->LNB = 0x00003000;
+    sys->cpu->SF = 0x00003000;
     /* The running stack segment number.  Power-on runs on the supervisor's
      * system stack, CPU_SSN, which is EMAS's value 4 -- the same constant
      * SYSTEM_STACK_BASE is built from.  PSD 5.3.4's stack-switching interrupt
      * moves this to the IST entry's new SSN; nothing else does. */
-    sys->cpu.SSN = CPU_SSN;
+    sys->cpu->SSN = CPU_SSN;
     /* ACS = 1, a 32-bit accumulator, and ACC_HI correspondingly clear.
      *
      * memset leaves PSR zero, and PSR's ACS field is bits 30-31 (Order Code
@@ -11101,7 +11181,7 @@ void cpu_init(system_t *sys) {
      * ACS = 1 with 32-bit arithmetic" -- so 1 is a value this architecture uses.
      */
     cpu_set_acs(sys, 1);
-    sys->cpu.ACC_HI = 0;
+    sys->cpu->ACC_HI = 0;
     cpu_set_acr(sys, ACR_RING_KERNEL);
     /* Image store block 0 line 16 -- processor characteristics (PSD 2.5.1 sheet 27,
      * OCR'd from PSD_2_5_1.pdf p27):
@@ -11187,31 +11267,37 @@ void cpu_init(system_t *sys) {
  * PSTL, PSTB, the limit/base half of each register in order.  They are decoded
  * by `mem_stbr_load_one()`, the same routine behind the image-store "Load PSTB"
  * command, so there is one decoder for the field layout and not two. */
-void cpu_bootstrap_psd_93(system_t *sys)
+/* Real words 32-47 -> the registers, image store block 0 lines 0-15 (also the format of a process state, Figure 4).  Used
+ * on its own by a remote OCP start, which keeps the segment table registers it already has. */
+static void cpu_load_registers_from_real_32(system_t *sys)
 {
-    /* Real words 32-47 -> image store block 0 lines 0-15. */
     uint32_t w[16];
     for (uint32_t i = 0; i < 16; i++)
         w[i] = mem_read32_phys(sys, (32u + i) * 4u);
 
-    sys->cpu.LNB    = w[0];     /* line 0  SSN/LNB */
-    sys->cpu.PSR    = w[1];     /* line 1  PSR - ACR, PRIV, OV, E, PM, CC, ACS */
-    sys->cpu.PC     = w[2];     /* line 2  PC */
-    sys->cpu.SSR    = cpu_ssr_keep_pi_for(sys, w[3]);     /* line 3  SSR */
-    sys->cpu.SF     = w[4];     /* line 4  SSN/SF */
-    sys->cpu.IT     = w[5];     /* line 5  IT */
-    sys->cpu.IC     = w[6];     /* line 6  IC */
-    sys->cpu.CTB    = w[7];     /* line 7  CTB */
-    sys->cpu.XNB    = w[8];     /* line 8  XNB */
-    sys->cpu.B      = w[9];     /* line 9  B */
-    sys->cpu.DR     = w[10];    /* line 10 DR, the classification half (fig 15 m.s) */
-    sys->cpu.DR_HI  = w[11];    /* line 11 DR, the byte-address half (fig 15 l.s) */
+    sys->cpu->LNB    = w[0];     /* line 0  SSN/LNB */
+    sys->cpu->PSR    = w[1];     /* line 1  PSR - ACR, PRIV, OV, E, PM, CC, ACS */
+    sys->cpu->PC     = w[2];     /* line 2  PC */
+    sys->cpu->SSR    = cpu_ssr_keep_pi_for(sys, w[3]);     /* line 3  SSR */
+    sys->cpu->SF     = w[4];     /* line 4  SSN/SF */
+    sys->cpu->IT     = w[5];     /* line 5  IT */
+    sys->cpu->IC     = w[6];     /* line 6  IC */
+    sys->cpu->CTB    = w[7];     /* line 7  CTB */
+    sys->cpu->XNB    = w[8];     /* line 8  XNB */
+    sys->cpu->B      = w[9];     /* line 9  B */
+    sys->cpu->DR     = w[10];    /* line 10 DR, the classification half (fig 15 m.s) */
+    sys->cpu->DR_HI  = w[11];    /* line 11 DR, the byte-address half (fig 15 l.s) */
     /* Lines 12-15 are A0-A3, the four quarters of the 128-bit accumulator
      * REGISTER.  PSD 3.1.6 right-justifies ACC, so its low word is A3 and its
      * high word A2; A0/A1 are above any width this machine models and are not
      * represented.  (The transfer has already put them at lines 12-13, where
      * they read as zero -- see cpu_image_store_read().) */
     cpu_load_accumulator(sys, &w[12]);
+}
+
+void cpu_bootstrap_psd_93(system_t *sys)
+{
+    cpu_load_registers_from_real_32(sys);
 
     /* Implementation-defined table-register locations: words 48-49 are LSTB0
      * and LSTB1, words 50-51 are PSTB0 and PSTB1. */
@@ -11229,7 +11315,7 @@ void cpu_bootstrap_psd_93(system_t *sys)
 
     printf("[BOOT] PSD 9.3: image store lines 0-15 from real words 32-47; "
            "LSTB 0x%08X/0x%08X, PSTB 0x%08X/0x%08X; PC=0x%08X\n",
-           lstb0, lstb1, pstb0, pstb1, sys->cpu.PC);
+           lstb0, lstb1, pstb0, pstb1, sys->cpu->PC);
 }
 
 /* PSD 5.3.6 and FIGURE 4 (PSD 2.5.1 sheets 51 and 54): the hardware
@@ -11275,23 +11361,23 @@ void cpu_bootstrap_psd_93(system_t *sys)
 void cpu_dump_process_state(system_t *sys, uint32_t erring_pc, bool have_erring)
 {
     uint32_t words[16];
-    words[0]  = sys->cpu.LNB;
-    words[1]  = sys->cpu.PSR;
-    words[2]  = sys->cpu.PC;
-    words[3]  = sys->cpu.SSR;
-    words[4]  = sys->cpu.SF;
-    words[5]  = sys->cpu.IT;
-    words[6]  = sys->cpu.IC;
-    words[7]  = sys->cpu.CTB;
-    words[8]  = sys->cpu.XNB;
-    words[9]  = sys->cpu.B;
-    words[10] = sys->cpu.DR;
-    words[11] = sys->cpu.DR_HI;
+    words[0]  = sys->cpu->LNB;
+    words[1]  = sys->cpu->PSR;
+    words[2]  = sys->cpu->PC;
+    words[3]  = sys->cpu->SSR;
+    words[4]  = sys->cpu->SF;
+    words[5]  = sys->cpu->IT;
+    words[6]  = sys->cpu->IC;
+    words[7]  = sys->cpu->CTB;
+    words[8]  = sys->cpu->XNB;
+    words[9]  = sys->cpu->B;
+    words[10] = sys->cpu->DR;
+    words[11] = sys->cpu->DR_HI;
     cpu_save_accumulator(sys, &words[12]);
 
     /* Segment (SSN+1) of the stack being dumped -- the RUNNING stack's number,
-     * which is why this reads sys->cpu.SSN rather than the IPL constant. */
-    const uint32_t base = (uint32_t)((sys->cpu.SSN + 1u) & 0x3FFF) << 18;
+     * which is why this reads sys->cpu->SSN rather than the IPL constant. */
+    const uint32_t base = (uint32_t)((sys->cpu->SSN + 1u) & 0x3FFF) << 18;
     /* The HARDWARE writes the dump, whatever ring was interrupted: at the outgoing ACR a user process (ACR 9) was
      * refused write access to its SSN+1 segment, nothing was saved, and it resumed from an older dump.  (This is the
      * access ring of the store only; the PSR value saved in word 1 is unaffected.) */
@@ -11458,10 +11544,10 @@ bool cpu_ist_entry_present(const system_t *sys, uint8_t int_class) {
  * alone when the write could not be made. */
 #define INT_STACK_WORD_BYTES 4u
 static bool cpu_int_stack_word(system_t *sys, uint32_t value) {
-    uint32_t phys = mmu_translate_quiet(sys, sys->cpu.SF - INT_STACK_WORD_BYTES,
+    uint32_t phys = mmu_translate_quiet(sys, sys->cpu->SF - INT_STACK_WORD_BYTES,
                                         cpu_get_acr(sys), MEM_ACCESS_WRITE);
     if (phys == ~0u) return false;
-    sys->cpu.SF -= INT_STACK_WORD_BYTES;
+    sys->cpu->SF -= INT_STACK_WORD_BYTES;
     mem_write32_phys(sys, phys, value);
     return true;
 }
@@ -11472,7 +11558,7 @@ bool cpu_take_interrupt_psd_53(system_t *sys, uint8_t int_class,
     if (int_class < 1 || int_class > INT_CLASS_COUNT) return false;
     /* A virtual store interrupt restarts the instruction, so the saved SF must be the one it started with: it would
      * otherwise pop its `.T` operand a second time. */
-    if (int_class == INT_CLASS_VIRTUAL_STORE && g_insn_active && g_insn_tos_pop) sys->cpu.SF = g_insn_sf_before;
+    if (int_class == INT_CLASS_VIRTUAL_STORE && g_insn_active && g_insn_tos_pop) sys->cpu->SF = g_insn_sf_before;
     if (int_class == INT_CLASS_PROGRAM_ERROR && g_pe_noted) parameter = g_pe_param;
     g_pe_noted = false;
     g_trap_seq++;
@@ -11481,7 +11567,7 @@ bool cpu_take_interrupt_psd_53(system_t *sys, uint8_t int_class,
      * bound: the dump and the stack writes below are deliberately quiet, so
      * the only recursive path is cpu_raise_trap's own, and this keeps that
      * bounded in the same way. */
-    if (sys->cpu.trap_depth >= CPU_MAX_TRAP_DEPTH) return false;
+    if (sys->cpu->trap_depth >= CPU_MAX_TRAP_DEPTH) return false;
 
     uint32_t e[IST_ENTRY_WORDS];
     uint32_t base = cpu_ist_entry_phys(sys, int_class);
@@ -11489,7 +11575,7 @@ bool cpu_take_interrupt_psd_53(system_t *sys, uint8_t int_class,
     for (uint32_t i = 0; i < IST_ENTRY_WORDS; i++)
         e[i] = mem_read32_phys(sys, base + 4u * i);
 
-    const uint32_t old_ssn = sys->cpu.SSN & CPU_SSN_FIELD_MASK;
+    const uint32_t old_ssn = sys->cpu->SSN & CPU_SSN_FIELD_MASK;
 
     /* An entry a PROGRAM wrote (CHOPSUPE's `IST_LNB=LNB; IST_SF=SF ...` after `*STLN`/`*STSF`) holds FLAT virtual
      * addresses -- STLN/STSF store the byte address `segment<<18 + offset`, which for a public stack has bit 31
@@ -11501,27 +11587,27 @@ bool cpu_take_interrupt_psd_53(system_t *sys, uint8_t int_class,
      * words (Fig 18) carry the SSN in bits 0-13 of BOTH the LNB and the SF word, so words whose bits 0-13 differ are flat addresses. */
     if (((e[0] & 0x80000000u) || (e[0] & 0x3FFFu) != (e[4] & 0x3FFFu)) && cpu_int_class_is_stack_switched(int_class)) {
         cpu_dump_process_state(sys, erring_pc, int_class == INT_CLASS_PROGRAM_ERROR);
-        sys->cpu.SSN = (e[0] >> 18) & CPU_SSN_FIELD_MASK;
-        sys->cpu.LNB = e[0];
-        sys->cpu.PSR = e[1];
-        sys->cpu.cc = (uint8_t)((sys->cpu.PSR >> PSR_CC_SHIFT) & PSR_CC_MASK);   /* the PSR was loaded whole: refresh the cached CC */
-        sys->cpu.SSR = cpu_ssr_keep_pi_for(sys, e[3]);
-        sys->cpu.SF  = e[4];
-        sys->cpu.IT  = e[5];
-        sys->cpu.IC  = e[6];
-        if (e[7]) sys->cpu.CTB = e[7];
-        sys->cpu.PC  = e[2];
+        sys->cpu->SSN = (e[0] >> 18) & CPU_SSN_FIELD_MASK;
+        sys->cpu->LNB = e[0];
+        sys->cpu->PSR = e[1];
+        sys->cpu->cc = (uint8_t)((sys->cpu->PSR >> PSR_CC_SHIFT) & PSR_CC_MASK);   /* the PSR was loaded whole: refresh the cached CC */
+        sys->cpu->SSR = cpu_ssr_keep_pi_for(sys, e[3]);
+        sys->cpu->SF  = e[4];
+        sys->cpu->IT  = e[5];
+        sys->cpu->IC  = e[6];
+        if (e[7]) sys->cpu->CTB = e[7];
+        sys->cpu->PC  = e[2];
         /* Bits 0-13 of the word, as a segment number sits in a virtual address (sheet 53 step 21): sup29gs's OUT
          * handler forms `INTEGER(J!X'40004')` from it.  A stack in a public segment keeps the form it had. */
         const uint32_t words[2] = { parameter, old_ssn << 18 };
         for (int w = 0; w < 2; w++) {
-            uint32_t phys = mmu_translate_quiet(sys, sys->cpu.SF, cpu_get_acr(sys), MEM_ACCESS_WRITE);
+            uint32_t phys = mmu_translate_quiet(sys, sys->cpu->SF, cpu_get_acr(sys), MEM_ACCESS_WRITE);
             if (phys == ~0u) {
-                printf("[INT] PSD 5.3.6: flat IST stack word %d would not stack at SF 0x%08X\n", w, sys->cpu.SF);
+                printf("[INT] PSD 5.3.6: flat IST stack word %d would not stack at SF 0x%08X\n", w, sys->cpu->SF);
                 break;
             }
             mem_write32_phys(sys, phys, words[w]);
-            sys->cpu.SF += 4u;
+            sys->cpu->SF += 4u;
         }
         g_ist_flat_taken = true;
         return true;
@@ -11533,11 +11619,11 @@ bool cpu_take_interrupt_psd_53(system_t *sys, uint8_t int_class,
          * word +1 gives PSR bits 0-29 -- "ACS not altered but PM is overwritten"
          * (sheet 53 step 8), so the accumulator width survives. */
         cpu_push_trap_frame(sys, 0, parameter);
-        sys->cpu.PSR = (sys->cpu.PSR & PSR_ACS_MASK) | (e[1] & ~PSR_ACS_MASK);
-        sys->cpu.PC  = e[2];
+        sys->cpu->PSR = (sys->cpu->PSR & PSR_ACS_MASK) | (e[1] & ~PSR_ACS_MASK);
+        sys->cpu->PC  = e[2];
         printf("[INT] PSD 5.3.5: class %u (%s) forced procedure call, PC=0x%08X"
                " (SSR mask 0x%03X)\n", int_class, cpu_int_class_name(int_class),
-               e[2], sys->cpu.SSR & 0xFFFu);
+               e[2], sys->cpu->SSR & 0xFFFu);
         return true;
     }
 
@@ -11573,30 +11659,30 @@ bool cpu_take_interrupt_psd_53(system_t *sys, uint8_t int_class,
      * The stack-switched form loads the WHOLE PSR -- "Do actions at 8, 9, (but
      * alter ACS when overwriting PSR)" (step 14) -- so the new ACR, PRIV, PM,
      * CC and ACS all come from entry word +1. */
-    sys->cpu.SSN = new_ssn;
-    sys->cpu.LNB = new_lnb;
-    sys->cpu.PSR = e[1];
-    sys->cpu.cc = (uint8_t)((sys->cpu.PSR >> PSR_CC_SHIFT) & PSR_CC_MASK);   /* the PSR was loaded whole: refresh the cached CC */
-    sys->cpu.SSR = cpu_ssr_keep_pi_for(sys, e[3]);
-    sys->cpu.SF  = new_sf;
-    sys->cpu.IT  = e[5];
-    sys->cpu.IC  = e[6];
-    sys->cpu.CTB = e[7];
-    sys->cpu.PC  = e[2];
+    sys->cpu->SSN = new_ssn;
+    sys->cpu->LNB = new_lnb;
+    sys->cpu->PSR = e[1];
+    sys->cpu->cc = (uint8_t)((sys->cpu->PSR >> PSR_CC_SHIFT) & PSR_CC_MASK);   /* the PSR was loaded whole: refresh the cached CC */
+    sys->cpu->SSR = cpu_ssr_keep_pi_for(sys, e[3]);
+    sys->cpu->SF  = new_sf;
+    sys->cpu->IT  = e[5];
+    sys->cpu->IC  = e[6];
+    sys->cpu->CTB = e[7];
+    sys->cpu->PC  = e[2];
 
     /* Steps 19 and 21: the interrupt parameter, then the previous SSN (bits
      * 0-13, "bits 14-31 = 0"). */
     if (!cpu_int_stack_word(sys, parameter))
         printf("[INT] PSD 5.3.6: the interrupt parameter would not stack on "
-               "segment %u at SF %u\n", new_ssn, sys->cpu.SF);
+               "segment %u at SF %u\n", new_ssn, sys->cpu->SF);
     if (!cpu_int_stack_word(sys, old_ssn))
         printf("[INT] PSD 5.3.6: the previous SSN would not stack on segment %u "
-               "at SF %u\n", new_ssn, sys->cpu.SF);
+               "at SF %u\n", new_ssn, sys->cpu->SF);
 
     printf("[INT] PSD 5.3.6: class %u (%s) stack switch SSN %u -> %u, "
            "LNB=0x%X SF=0x%X PC=0x%08X, dump in segment %u\n",
            int_class, cpu_int_class_name(int_class), old_ssn, new_ssn,
-           new_lnb, sys->cpu.SF, e[2], (old_ssn + 1u) & 0x3FFF);
+           new_lnb, sys->cpu->SF, e[2], (old_ssn + 1u) & 0x3FFF);
     return true;
 }
 
@@ -11622,7 +11708,7 @@ void cpu_push_trap_frame(system_t *sys, uint8_t vector_offset, uint32_t fault_ad
     /* Snapshot the ring and the user stack pointer *before* dropping
      * privilege — the handler needs both to put the machine back as it was. */
     uint8_t  saved_acr = cpu_get_acr(sys);
-    uint32_t saved_sp = sys->cpu.SP;
+    uint32_t saved_sp = sys->cpu->SP;
 
     /* DROP PRIVILEGE BEFORE TOUCHING THE STACK, and that is the hardware's order,
      * not a convenience.
@@ -11644,13 +11730,13 @@ void cpu_push_trap_frame(system_t *sys, uint8_t vector_offset, uint32_t fault_ad
      * by switching early: the frame still records the ring it came from. */
     cpu_set_acr(sys, ACR_RING_KERNEL);
 
-    if (sys->cpu.system_stack_ptr < SYSTEM_STACK_BASE + TRAP_FRAME_SIZE) {
-        sys->cpu.acr_fault_kind = ACR_FAULT_STACK;
+    if (sys->cpu->system_stack_ptr < SYSTEM_STACK_BASE + TRAP_FRAME_SIZE) {
+        sys->cpu->acr_fault_kind = ACR_FAULT_STACK;
         printf("[OCP] Kernel stack exhausted at 0x%08X — trap frame dropped\n",
-               sys->cpu.system_stack_ptr);
+               sys->cpu->system_stack_ptr);
         return;
     }
-    uint32_t sp = sys->cpu.system_stack_ptr - TRAP_FRAME_SIZE;
+    uint32_t sp = sys->cpu->system_stack_ptr - TRAP_FRAME_SIZE;
     /* `sp` is the Level 0 stack's VIRTUAL address, so it is translated once here;
      * the frame words below are then written with mem_write32_phys, because sp_phys
      * is already physical.  They used to go through mem_write32_acr, which translates
@@ -11658,23 +11744,23 @@ void cpu_push_trap_frame(system_t *sys, uint8_t vector_offset, uint32_t fault_ad
      * identity-mapped. */
     uint32_t sp_phys = mmu_translate_check(sys, sp);
     if (sp_phys == ~0u) {
-        sys->cpu.acr_fault_kind = ACR_FAULT_STACK;
+        sys->cpu->acr_fault_kind = ACR_FAULT_STACK;
         printf("[OCP] Kernel stack 0x%08X is not addressable — trap frame dropped\n", sp);
         return;
     }
-    sys->cpu.system_stack_ptr = sp;
+    sys->cpu->system_stack_ptr = sp;
 
-    mem_write32_phys(sys, sp_phys + TRAP_OFFSET_PREV_LNB,   sys->cpu.LNB);
+    mem_write32_phys(sys, sp_phys + TRAP_OFFSET_PREV_LNB,   sys->cpu->LNB);
     /* SF is saved in its OWN word, before the frame below overwrites LNB with it.
      * It used to be dropped and IRET reconstructed it as `SF = LNB`, which SFL.md 10.6
      * restriction 1 forbids: "SF must always be greater than LNB". */
-    mem_write32_phys(sys, sp_phys + TRAP_OFFSET_SF,         sys->cpu.SF);
-    mem_write32_phys(sys, sp_phys + TRAP_OFFSET_SAVED_PC,   sys->cpu.PC);
+    mem_write32_phys(sys, sp_phys + TRAP_OFFSET_SF,         sys->cpu->SF);
+    mem_write32_phys(sys, sp_phys + TRAP_OFFSET_SAVED_PC,   sys->cpu->PC);
     mem_write32_phys(sys, sp_phys + TRAP_OFFSET_SSR_ACR,    saved_acr);
     mem_write32_phys(sys, sp_phys + TRAP_OFFSET_FAULT_ADDR, fault_addr);
-    mem_write32_phys(sys, sp_phys + TRAP_OFFSET_ACC,       sys->cpu.ACC);
-    mem_write32_phys(sys, sp_phys + TRAP_OFFSET_B,         sys->cpu.B);
-    mem_write32_phys(sys, sp_phys + TRAP_OFFSET_DR,        sys->cpu.DR);
+    mem_write32_phys(sys, sp_phys + TRAP_OFFSET_ACC,       sys->cpu->ACC);
+    mem_write32_phys(sys, sp_phys + TRAP_OFFSET_B,         sys->cpu->B);
+    mem_write32_phys(sys, sp_phys + TRAP_OFFSET_DR,        sys->cpu->DR);
     mem_write32_phys(sys, sp_phys + TRAP_OFFSET_USER_SP,   saved_sp);
     /* The WHOLE PSR, in a word of its own.  This used to be packed with the ring
      * as `(PSR << 16) | acr` in the SSR/ACR slot, and a 32-bit PSR does not
@@ -11683,27 +11769,27 @@ void cpu_push_trap_frame(system_t *sys, uint8_t vector_offset, uint32_t fault_ad
      * widening the restore could not have recovered them.  ACS in particular came
      * back as 0, the invalid accumulator width, which is the same state
      * cpu_init has to correct at power-on. */
-    mem_write32_phys(sys, sp_phys + TRAP_OFFSET_PSR,       sys->cpu.PSR);
+    mem_write32_phys(sys, sp_phys + TRAP_OFFSET_PSR,       sys->cpu->PSR);
 
     /* Allocate new procedure frame for the trap handler */
-    sys->cpu.LNB = sys->cpu.SF;
+    sys->cpu->LNB = sys->cpu->SF;
     /* In WORDS, like every other SF movement.  TRAP_FRAME_SIZE is 36 bytes = 9 words,
      * so this used to push SF nine times too far. */
-    sys->cpu.SF += TRAP_FRAME_SIZE;
+    sys->cpu->SF += TRAP_FRAME_SIZE;
 }
 
 void cpu_dispatch_vector(system_t *sys, uint8_t vector_offset) {
     uint32_t vector_addr = VECT_HW_BASE + vector_offset;
     uint32_t vector_phys = mmu_translate_check(sys, vector_addr);
     uint32_t isr_pc = (vector_phys != ~0u) ? mem_read32_phys(sys, vector_phys) : 0;
-    if (isr_pc != 0) sys->cpu.PC = isr_pc;
+    if (isr_pc != 0) sys->cpu->PC = isr_pc;
 }
 
 void cpu_arbitrate_interrupts(system_t *sys) {
-    if (!sys->cpu.pending_interrupts) return;
-    if (sys->cpu.PSR & PSR_PLI) return;
+    if (!sys->cpu->pending_interrupts) return;
+    if (sys->cpu->PSR & PSR_PLI) return;
     for (int p = 0; p < INT_PRIO_COUNT; p++) {
-        if (!(sys->cpu.pending_interrupts & (1U << p))) continue;
+        if (!(sys->cpu->pending_interrupts & (1U << p))) continue;
 
         /* PSD 5.3.4 steering, when this class has an IST entry.  The class is
          * taken through the Interrupt Steering table and the interrupt is
@@ -11716,11 +11802,12 @@ void cpu_arbitrate_interrupts(system_t *sys) {
          * what makes removing the mask bit later deliver it. */
         uint8_t cls = cpu_priority_int_class((uint8_t)p);
         /* Mask check applies on BOTH delivery paths (IST and fallback). */
-        if (cls != 0 && (sys->cpu.SSR & SSR_IM_FOR_CLASS(cls))) {
+        if (cls != 0 && (sys->cpu->SSR & SSR_IM_FOR_CLASS(cls))) {
             continue;
         }
         if (cls != 0 && cpu_ist_entry_present(sys, cls)) {
             uint32_t periph_param = g_gpc_periph_param;
+            bool dcu_param_used = false;
             if (cls == INT_CLASS_PERIPHERAL) {
                 /* The parameter names the SAC port whose flags the handler reads (IST4I: `*LB_X'44000000'; *ADB_I;
                  * *LSS_(0+%B)`).  A single latched value was overwritten by whichever device raised last -- the GDC
@@ -11728,25 +11815,32 @@ void cpu_arbitrate_interrupts(system_t *sys) {
                  * looked at and the driver sat in CONNIS.  Name a port that still has flags set. */
                 for (uint32_t pt = 0; pt < 16u; pt++)
                     if (sys->img_b2_sac[pt].periph_int) { periph_param = pt << 20; break; }
+                /* An S-series DCU1 interrupt carries its own word (INTWD) as the parameter. */
+                uint32_t dcu_word;
+                if (scu1_peek_interrupt_word(&dcu_word)) { periph_param = dcu_word; dcu_param_used = true; }
             }
             if (cpu_take_interrupt_psd_53(sys, cls, cls == INT_CLASS_PERIPHERAL ? periph_param : 0u, 0)) {
-                sys->cpu.pending_interrupts &= ~(1U << p);
+                sys->cpu->pending_interrupts &= ~(1U << p);
+                if (dcu_param_used) {
+                    scu1_pop_interrupt_word();
+                    if (scu1_interrupt_words_pending()) sys->cpu->pending_interrupts |= (1U << p);
+                }
                 if (cls == INT_CLASS_PERIPHERAL) {            /* flags left on another port: another interrupt */
                     for (uint32_t pt = 0; pt < 16u; pt++)
-                        if ((pt << 20) != periph_param && sys->img_b2_sac[pt].periph_int) { sys->cpu.pending_interrupts |= (1U << p); break; }
+                        if ((pt << 20) != periph_param && sys->img_b2_sac[pt].periph_int) { sys->cpu->pending_interrupts |= (1U << p); break; }
                 }
-                if (g_ist_flat_taken) g_ist_flat_taken = false; else sys->cpu.PSR |= PSR_PLI;
+                if (g_ist_flat_taken) g_ist_flat_taken = false; else sys->cpu->PSR |= PSR_PLI;
                 break;
             }
         }
 
-        sys->cpu.pending_interrupts &= ~(1U << p);
+        sys->cpu->pending_interrupts &= ~(1U << p);
         /* cpu_push_trap_frame() records the ring and stack we came from
          * and then drops to ring 0 itself. Resetting the stack pointer
          * here would discard any frame still in use by a nested trap, so
          * it is deliberately not done. */
         cpu_push_trap_frame(sys, prio_to_hw_vector[p], 0);
-        sys->cpu.PSR |= PSR_PLI;
+        sys->cpu->PSR |= PSR_PLI;
         cpu_dispatch_vector(sys, prio_to_hw_vector[p]);
         break;
     }
@@ -11759,6 +11853,7 @@ void cpu_raise_trap(system_t *sys, uint8_t vector_offset, uint32_t fault_addr) {
      * instruction goes on to fault on (it cannot know it was abandoned) is not a second event. */
     if (g_insn_active && g_trap_sf_valid && g_trap_seq != g_insn_trap_seq0) return;
     g_trap_seq++;
+    { static int tt = -1; if (tt < 0) tt = getenv("VME_TRAP_TRACE") != NULL; static int tt2 = -1; if (tt2 < 0) { const char *e = getenv("VME_TRAP_TRACE"); tt2 = e && e[0] == '2'; } if (tt && (vector_offset != 0x30 || sys->cpu->PC != 0x0080110Au || tt2)) fprintf(stderr, "[TRAP] vector %02X PC %08X addr %08X step %llu\n", vector_offset, sys->cpu->PC, fault_addr, (unsigned long long)sys->master_beats); }
     /* A machine that is not bootstrapped has no readable vector, so taking a
      * trap faults the fetch of the handler, which takes another trap, and so
      * on.  Bound the recursion: after a few nested program traps the machine
@@ -11766,15 +11861,15 @@ void cpu_raise_trap(system_t *sys, uint8_t vector_offset, uint32_t fault_addr) {
      * bootstrapped machine never reaches this, because its vectors are
      * readable at ring 0 and the frame drops privilege before the handler is
      * fetched. */
-    if (sys->cpu.trap_depth >= CPU_MAX_TRAP_DEPTH) {
+    if (sys->cpu->trap_depth >= CPU_MAX_TRAP_DEPTH) {
         /* Monotonic: once the machine is declared dead it stays dead, so a
          * caller looping on a faulting address cannot re-enter here. */
-        printf("[OCP] Trap recursion depth %u reached at PC 0x%08X — processor halted\n",
-               sys->cpu.trap_depth, sys->cpu.PC);
-        sys->cpu.halted = true;
+        printf("[OCP] Trap recursion depth %u reached at PC 0x%08X — processor halted (OCP %u)\n",
+               sys->cpu->trap_depth, sys->cpu->PC, sys->cur_ocp);
+        sys->cpu->halted = true;
         return;
     }
-    sys->cpu.trap_depth++;
+    sys->cpu->trap_depth++;
     /* A trap taken before the handler completes an instruction cancels the steered credit armed
      * for it: the handler is still nested in the fault, so its depth must stay counted. */
     g_credit_armed = false;
@@ -11790,16 +11885,16 @@ void cpu_raise_trap(system_t *sys, uint8_t vector_offset, uint32_t fault_addr) {
      * it, and the mask is a property of the SSR the interrupt is arriving in. */
     uint8_t cls = cpu_vector_int_class(vector_offset);
     if (cls != 0 && cpu_take_interrupt_psd_53(sys, cls, fault_addr, fault_addr)) {
-        if (g_ist_flat_taken) g_ist_flat_taken = false; else sys->cpu.PSR |= PSR_PLI;
-        sys->cpu.pc_written = true;
-        g_trap_sf = sys->cpu.SF; g_trap_pc = sys->cpu.PC; g_trap_sf_valid = true;
+        if (g_ist_flat_taken) g_ist_flat_taken = false; else sys->cpu->PSR |= PSR_PLI;
+        sys->cpu->pc_written = true;
+        g_trap_sf = sys->cpu->SF; g_trap_pc = sys->cpu->PC; g_trap_sf_valid = true;
         g_steered_depth_credit = true;
     (void)scu1_state;
         return;
     }
 
     cpu_push_trap_frame(sys, vector_offset, fault_addr);
-    sys->cpu.PSR |= PSR_PLI;
+    sys->cpu->PSR |= PSR_PLI;
     cpu_dispatch_vector(sys, vector_offset);
     /* CLAIM PC, so the dispatcher's `if (!pc_written) PC += insn_len` does not
      * run on top of the vector.
@@ -11823,7 +11918,7 @@ void cpu_raise_trap(system_t *sys, uint8_t vector_offset, uint32_t fault_addr) {
      * could stop it.  The rule is the one cpu_step already states for a fetch
      * fault: "the trap has already been taken ... the faulting instruction
      * must not retire" (see the mem_fetch32 call). */
-    sys->cpu.pc_written = true;
+    sys->cpu->pc_written = true;
     (void)scu1_state;
 }
 
@@ -11898,24 +11993,24 @@ static void cpu_init_privilege_matrix(system_t *sys) {
  * "bits 8-11 ACR").  Everything in the emulator that needs the ring goes
  * through these two, so there is exactly one source of truth. */
 uint8_t cpu_get_acr(system_t *sys) {
-    return (uint8_t)((sys->cpu.PSR >> PSR_ACR_SHIFT) & PSR_ACR_MASK);
+    return (uint8_t)((sys->cpu->PSR >> PSR_ACR_SHIFT) & PSR_ACR_MASK);
 }
 
 void cpu_set_acr(system_t *sys, uint8_t ring) {
-    sys->cpu.PSR = (sys->cpu.PSR & ~(uint32_t)(PSR_ACR_MASK << PSR_ACR_SHIFT)) |
+    sys->cpu->PSR = (sys->cpu->PSR & ~(uint32_t)(PSR_ACR_MASK << PSR_ACR_SHIFT)) |
                    ((uint32_t)(ring & PSR_ACR_MASK) << PSR_ACR_SHIFT);
 }
 
 /* ACS is also a PSR field: 0 invalid, 1 = 32 bits, 2 = 64, 3 = 128
  * (PSD 2.5.1 3.1.9), and it shares bits 30-31 with nothing else. */
 uint8_t cpu_get_acs(system_t *sys) {
-    return (uint8_t)((sys->cpu.PSR >> PSR_ACS_SHIFT) & PSR_ACS_MASK);
+    return (uint8_t)((sys->cpu->PSR >> PSR_ACS_SHIFT) & PSR_ACS_MASK);
 }
 
 void cpu_set_acs(system_t *sys, uint8_t acs) {
-    sys->cpu.PSR = (sys->cpu.PSR & ~(uint32_t)(PSR_ACS_MASK << PSR_ACS_SHIFT)) |
+    sys->cpu->PSR = (sys->cpu->PSR & ~(uint32_t)(PSR_ACS_MASK << PSR_ACS_SHIFT)) |
                    ((uint32_t)(acs & PSR_ACS_MASK) << PSR_ACS_SHIFT);
-    sys->cpu.ACC_SIZE = cpu_acc_size_bytes(sys);
+    sys->cpu->ACC_SIZE = cpu_acc_size_bytes(sys);
 }
 
 /* PSD 2.5.1 3.1.9: "ACS = 0 Invalid, 1 32 bits, 2 64 bits, 3 128 bits".  The
@@ -11981,14 +12076,14 @@ static inline bool cpu_insn_is32(insn_type_t type, uint32_t insn) {
  * (Order Code 6.2, ORDER-CODE.md:120).  Both used a constant +4, which is only
  * the length of the 32-bit form.
  *
- * The word is still in sys->cpu.insn, set at decode, and the type in
- * sys->cpu.insn_type, so this recomputes exactly what cpu_step computed rather
+ * The word is still in sys->cpu->insn, set at decode, and the type in
+ * sys->cpu->insn_type, so this recomputes exactly what cpu_step computed rather
  * than duplicating the rule.  Reading PC's neighbours instead would be worse: a
  * handler that has already redirected PC must not be told the length of whatever
  * is at the new address. */
 static uint32_t cpu_current_insn_len(const system_t *sys)
 {
-    return cpu_insn_is32(sys->cpu.insn_type, sys->cpu.insn) ? 4u : 2u;
+    return cpu_insn_is32(sys->cpu->insn_type, sys->cpu->insn) ? 4u : 2u;
 }
 
 /* What the emulator's OWN decoder derives from an instruction word, through the
@@ -12183,17 +12278,17 @@ uint32_t cpu_opcode_audit(uint32_t *out_unresolved, uint32_t *out_shared) {
  * ARMS the bit (ESEX) is not undone here. */
 static inline void cpu_retire(system_t *sys, bool d_armed_before, uint32_t insn_len)
 {
-    if (d_armed_before && (sys->cpu.PSR & PSR_D))
-        sys->cpu.PSR &= ~PSR_D;
+    if (d_armed_before && (sys->cpu->PSR & PSR_D))
+        sys->cpu->PSR &= ~PSR_D;
     /* The instruction faulted and a steered handler was entered: whatever the instruction's own epilogue did to SF
      * (ASF, a push through .T, ...) was meant for the stack it was running on, not the handler's. */
     if (g_trap_sf_valid) {
         /* Likewise PC: a jump whose own access faulted must not move the handler's entry point. */
-        if (g_trap_seq != g_insn_trap_seq0) { sys->cpu.SF = g_trap_sf; sys->cpu.PC = g_trap_pc; }
+        if (g_trap_seq != g_insn_trap_seq0) { sys->cpu->SF = g_trap_sf; sys->cpu->PC = g_trap_pc; }
         g_trap_sf_valid = false;
     }
     g_insn_active = false;
-    if (!sys->cpu.pc_written) sys->cpu.PC += insn_len;
+    if (!sys->cpu->pc_written) sys->cpu->PC += insn_len;
     sys->master_beats += 1;
     sys->perf.total_instructions += 1;
 }
@@ -12212,20 +12307,20 @@ static void cpu_it_poll(system_t *sys)
     if (b < g_it_beats_last + 16u) { if (b < g_it_beats_last) g_it_beats_last = b; return; }
     const uint64_t ticks = (b - g_it_beats_last) / 16u;
     g_it_beats_last += ticks * 16u;
-    uint32_t it = sys->cpu.IT;
+    uint32_t it = sys->cpu->IT;
     if (it == 0u) return;
-    if (it > ticks) { sys->cpu.IT = it - (uint32_t)ticks; return; }
-    sys->cpu.IT = 0u;
+    if (it > ticks) { sys->cpu->IT = it - (uint32_t)ticks; return; }
+    sys->cpu->IT = 0u;
     cpu_raise_interrupt(sys, INT_PRIO_TIMER);
 }
 void cpu_step(system_t *sys) {
     cpu_it_poll(sys);
-    { static uint64_t gpc_poll_at; if (sys->master_beats >= gpc_poll_at) { gpc_poll_at = sys->master_beats + 20000u; gpc_host_poll(sys); gpc_fep_poll(sys); gpc_tape_poll(sys); gpc_card_poll(sys); } }
-    if (sys->cpu.halted) return;
+    { static uint64_t gpc_poll_at; if (sys->master_beats >= gpc_poll_at) { gpc_poll_at = sys->master_beats + 20000u; gpc_host_poll(sys); scu1_poll(sys); gpc_fep_poll(sys); gpc_tape_poll(sys); gpc_card_poll(sys); } }
+    if (sys->cpu->halted) return;
     if (g_credit_armed) {
         /* the instruction after the steered entry completed without a trap: the handler is entered */
         g_credit_armed = false;
-        if (sys->cpu.trap_depth > 0) sys->cpu.trap_depth--;
+        if (sys->cpu->trap_depth > 0) sys->cpu->trap_depth--;
     }
     if (g_steered_depth_credit) {
         g_steered_depth_credit = false;
@@ -12233,9 +12328,9 @@ void cpu_step(system_t *sys) {
     }
     /* IDLE 4E suspends sequencing until an interrupt: the fetch is skipped
      * but the machine is otherwise running. */
-    if (sys->cpu.idle && !cpu_has_unmasked_pending(sys)) { sys->master_beats += 64u;   /* idle time passes: the IT register counts it */
+    if (sys->cpu->idle && !cpu_has_unmasked_pending(sys)) { sys->master_beats += 64u;   /* idle time passes: the IT register counts it */
         clock_tick(sys); { static unsigned zi; if ((++zi & 0x3FFu) == 0u) rtc_z_poll(sys); } return; }
-    sys->cpu.idle = false;
+    sys->cpu->idle = false;
     clock_tick(sys);
     { static unsigned zc; if ((++zc & 0x3FFu) == 0u) rtc_z_poll(sys); }
     /* gpc_net_poll makes host system calls (accept, read): once per instruction they dominated the run time */
@@ -12244,15 +12339,15 @@ void cpu_step(system_t *sys) {
     dcu2_process_pending(sys);
     gpc_process_pending(sys);
     cpu_arbitrate_interrupts(sys);
-    uint32_t pc = sys->cpu.PC;
-    sys->cpu.pc_written = false;
+    uint32_t pc = sys->cpu->PC;
+    sys->cpu->pc_written = false;
 
     /* One translation for the whole instruction word, with EXEC permission.
      * If the fetch faults the trap has already been taken and the PC may have
      * moved to a handler — the faulting instruction must not retire. */
     uint32_t insn;
     if (!mem_fetch32(sys, pc, &insn)) return;
-    sys->cpu.insn = insn;   /* visible during decode so cpu_indirect_item can gate DR on the opcode */
+    sys->cpu->insn = insn;   /* visible during decode so cpu_indirect_item can gate DR on the opcode */
 
     /* The function code is the first 7 bits and the operand the other 9 or 25
      * (PSD 2.5.1 6.1: "In all formats the first 7 bits specify the function
@@ -12319,11 +12414,11 @@ void cpu_step(system_t *sys) {
      if (!insn_is32) k = (uint8_t)INSN_K16(insn);
       /* Latch the format before the decode: only PRIMARY carries k/k'/k", so a
       * form-specific path must be able to tell which format it is looking at. */
-     sys->cpu.insn_type = (uint8_t)type;
+     sys->cpu->insn_type = (uint8_t)type;
      /* Per-INSTRUCTION state, cleared HERE rather than in the decoder, where a second
       * decode of the same word would wipe it. */
-     sys->cpu.is_operand_valid = false;
-     sys->cpu.bound_fault = false;
+     sys->cpu->is_operand_valid = false;
+     sys->cpu->bound_fault = false;
      /* The `.T` (k" = 6) operand forms name the top of the stack, which is derived from SF
       * rather than held in a register: a load reads the item(s) below SF and SF falls first,
       * a store takes the free slot at SF (its handler raises SF afterwards), and an indirect
@@ -12331,7 +12426,7 @@ void cpu_step(system_t *sys) {
       * here for the decoder; the handlers that manage the form themselves (ASF, J, ESEX, RALN)
       * are given the top item's address and move SF themselves. */
      g_insn_trap_seq0 = g_trap_seq; g_trap_sf_valid = false; g_insn_active = true;
-     const uint32_t sf_before = sys->cpu.SF;
+     const uint32_t sf_before = sys->cpu->SF;
      uint32_t tos_pop = 0;
      {
          uint32_t tos_addr = sf_before - 4u;
@@ -12342,7 +12437,7 @@ void cpu_step(system_t *sys) {
              else if (cpu_op_is_store(opcode)) { tos_addr = sf_before; }
              else { tos_pop = 4u * cpu_op_operand_words(sys, opcode); tos_addr = sf_before - tos_pop; }
          }
-         sys->cpu.TOS = tos_addr;
+         sys->cpu->TOS = tos_addr;
      }
      /* Decode the operand address form (Order Code 1.8). */
      uint32_t eff_addr = 0;
@@ -12353,7 +12448,7 @@ void cpu_step(system_t *sys) {
                               (uint8_t)INSN_KPRIME(insn),
                               (uint8_t)INSN_KDOUBLE(insn),
                               &eff_addr);
-     if (tos_pop) sys->cpu.SF = sf_before - tos_pop;
+     if (tos_pop) sys->cpu->SF = sf_before - tos_pop;
      g_insn_sf_before = sf_before; g_insn_tos_pop = tos_pop;
      /* A bound-check fault raised inside the decode (PSD 8.1) suppresses the
       * instruction: dispatching it would perform the access the check just
@@ -12362,8 +12457,8 @@ void cpu_step(system_t *sys) {
      /* An interrupt taken WHILE decoding (an indirect descriptor or `((X)+B)` item that is not in store) has already
       * switched stacks and claimed PC: the instruction must not run on, or it faults again inside the handler. */
      if (g_trap_seq != g_insn_trap_seq0) return;
-     if (sys->cpu.bound_fault) {
-         sys->cpu.SF = sf_before;
+     if (sys->cpu->bound_fault) {
+         sys->cpu->SF = sf_before;
          PE_NOTE(PE_BOUND);
          cpu_raise_trap(sys, VECT_PROGRAM_TRAP, pc);
          return;
@@ -12371,13 +12466,13 @@ void cpu_step(system_t *sys) {
      /* Published for the handler: this is the address the operand form names,
       * and until it was, every (LNB+N), (PC+N) and ((XNB+N)) operand was being
       * used as a literal.  See insn_operand_addr(). */
-     sys->cpu.insn_addr  = eff_addr;
-     sys->cpu.insn_form  = addr_form;
+     sys->cpu->insn_addr  = eff_addr;
+     sys->cpu->insn_form  = addr_form;
     /* The conditional-jump mask lives at bits 21-24 of a 32-bit tertiary word
      * (imp8004.imp: INSTRN=JCODE<<24!(MASK&15)<<21).  op_jcc/op_jat/op_jaf read
      * it from here; their `operand` argument is only the low 16 bits of the
      * word, so the 18-bit destination has to come from insn_addr as well. */
-     sys->cpu.insn_mask  = (insn >> 21) & 0xF;
+     sys->cpu->insn_mask  = (insn >> 21) & 0xF;
      /* The raw N, and the raw k" alongside it.  A conditional jump needs both
       * rather than insn_addr: its mask sits in bits 21-24, exactly where the
       * k/k'/k" addressing fields live, so cpu_decode_operand has no valid form
@@ -12391,17 +12486,17 @@ void cpu_step(system_t *sys) {
       * word bits 17-0 for a long one, 22-16 for a short one, the same places
       * `operand` is taken from above.  This read bits 17-0 either way, so a short
       * form's N was the low halfword again. */
-     sys->cpu.insn_n     = insn_is32 ? (insn & 0x3FFFFu)
+     sys->cpu->insn_n     = insn_is32 ? (insn & 0x3FFFFu)
                                       : ((insn >> 16) & 0x7Fu);
-     sys->cpu.insn_short = !insn_is32;
-     sys->cpu.insn       = insn;          /* the secondary functions need all of it */
+     sys->cpu->insn_short = !insn_is32;
+     sys->cpu->insn       = insn;          /* the secondary functions need all of it */
     /* The D bit is transient: Order Code 6.10 calls it "set by escape exit, reset by
      * the NEXT instruction".  Latched here, before the instruction runs, so that the
      * clear below can distinguish "armed before, still set after" -- i.e. armed by
      * this very instruction, as ESEX does -- from "armed before and not consumed".
      * Clearing unconditionally at the end would erase ESEX's own set. */
-    bool d_armed_before = (sys->cpu.PSR & PSR_D) != 0;
-     sys->cpu.insn_kdouble = (uint8_t)INSN_KDOUBLE(insn);
+    bool d_armed_before = (sys->cpu->PSR & PSR_D) != 0;
+     sys->cpu->insn_kdouble = (uint8_t)INSN_KDOUBLE(insn);
      /* Two privilege tiers, not three: the three instruction types all index
       * the same threshold table. */
      uint8_t format_q = (type == INSN_TYPE_SECONDARY) ? 1 : 0;
@@ -12418,8 +12513,8 @@ void cpu_step(system_t *sys) {
         /* Privilege is the PRIV bit of the PSR (Order Code 9.1: "PRIV must be set"), which a process
          * state loads from word 1 -- CHOPFIX starts CHOPSUPE with X'00140001', ACR 1 and PRIV 1.  A
          * process at ring 0 is privileged as before; the ring alone was the whole test. */
-        if (cpu_get_acr(sys) > required_ring && !(sys->cpu.PSR & PSR_PRIV)) {
-            sys->cpu.acr_fault_kind = ACR_FAULT_PRIVILEGED;
+        if (cpu_get_acr(sys) > required_ring && !(sys->cpu->PSR & PSR_PRIV)) {
+            sys->cpu->acr_fault_kind = ACR_FAULT_PRIVILEGED;
             printf("[OCP] Privileged opcode 0x%02X requires ring %d, executed at ring %d (PC 0x%08X)\n",
                    opcode, required_ring, cpu_get_acr(sys), pc);
             cpu_raise_trap(sys, VECT_ACR_VIOLATION, pc);
@@ -12498,6 +12593,127 @@ void cpu_step(system_t *sys) {
     cpu_retire(sys, d_armed_before, insn_len);
 }
 
-uint32_t cpu_get_pc(system_t *sys) { return sys->cpu.PC; }
-void cpu_set_pc(system_t *sys, uint32_t pc) { sys->cpu.PC = pc; }
-void cpu_raise_interrupt(system_t *sys, uint8_t priority) { sys->cpu.pending_interrupts |= (1U << priority); }
+uint32_t cpu_get_pc(system_t *sys) { return sys->cpu->PC; }
+void cpu_set_pc(system_t *sys, uint32_t pc) { sys->cpu->PC = pc; }
+/* Peripheral and clock interrupts are taken by OCP 0 (the OCP the SAC routes them to), whichever OCP is running now. */
+void cpu_raise_interrupt(system_t *sys, uint8_t priority) { sys->cpus[0].pending_interrupts |= (1U << priority); }
+
+
+/* ---- Second OCP -------------------------------------------------------------------------------------------------
+ * OCPs are run one after the other on one host thread, a slice of beats each, so a run is reproducible (with
+ * VME_RTC_BEAT_NS).  A context switch happens between instructions and swaps everything that belongs to one OCP:
+ * its cpu_state_t (a pointer change), the TLB, the VM table and current VM index, the image-store block 0 lines, the
+ * slave descriptor cache (mem.c) and the per-OCP step state kept in file statics above. */
+typedef struct {
+    bool credit_armed, steered_depth_credit, insn_active, is_read_trapped, pe_noted, ist_flat_taken;
+    uint32_t pe_param, opva, current_vm_index, ocp_characteristics;
+    uint64_t it_beats_last;
+    tlb_entry_t tlb[TLB_ENTRIES];
+    vm_control_block_t vm_table[MAX_VM_TABLE];
+    ocp_block_t ocp;
+    img_sub63_t img63;
+    bool valid;
+} ocp_ctx_t;
+static ocp_ctx_t g_ocp_ctx[MAX_OCPS];
+static uint64_t g_slice_end;
+static uint64_t ocp_slice_beats(void)      /* VME_OCP_SLICE=n beats per OCP turn (default 4000) */
+{
+    static uint64_t v;
+    if (!v) { const char *e = getenv("VME_OCP_SLICE"); v = (e && *e) ? strtoull(e, NULL, 10) : 4000u; if (!v) v = 4000u; }
+    return v;
+}
+
+static void ocp_ctx_save(system_t *sys, ocp_ctx_t *c)
+{
+    c->credit_armed = g_credit_armed; c->steered_depth_credit = g_steered_depth_credit; c->insn_active = g_insn_active;
+    c->is_read_trapped = g_is_read_trapped; c->pe_noted = g_pe_noted; c->ist_flat_taken = g_ist_flat_taken;
+    c->pe_param = g_pe_param; c->opva = g_opva; c->it_beats_last = g_it_beats_last;
+    c->current_vm_index = sys->current_vm_index; c->ocp_characteristics = sys->ocp_characteristics;
+    memcpy(c->tlb, sys->tlb, sizeof c->tlb); memcpy(c->vm_table, sys->vm_table, sizeof c->vm_table);
+    c->ocp = sys->ocp; c->img63 = sys->img63; c->valid = true;
+}
+static void ocp_ctx_load(system_t *sys, const ocp_ctx_t *c)
+{
+    g_credit_armed = c->credit_armed; g_steered_depth_credit = c->steered_depth_credit; g_insn_active = c->insn_active;
+    g_is_read_trapped = c->is_read_trapped; g_pe_noted = c->pe_noted; g_ist_flat_taken = c->ist_flat_taken;
+    g_pe_param = c->pe_param; g_opva = c->opva; g_it_beats_last = c->it_beats_last;
+    sys->current_vm_index = c->current_vm_index; sys->ocp_characteristics = c->ocp_characteristics;
+    memcpy(sys->tlb, c->tlb, sizeof sys->tlb); memcpy(sys->vm_table, c->vm_table, sizeof sys->vm_table);
+    sys->ocp = c->ocp; sys->img63 = c->img63;
+}
+
+void system_select_ocp(system_t *sys, unsigned n)
+{
+    if (n >= MAX_OCPS) n = 0;
+    if (n == sys->cur_ocp) { sys->cpu = &sys->cpus[n]; return; }
+    ocp_ctx_save(sys, &g_ocp_ctx[sys->cur_ocp]);
+    ocp_ctx_load(sys, &g_ocp_ctx[n]);
+    sys->cur_ocp = n;
+    sys->cpu = &sys->cpus[n];
+    mem_select_ocp(n);
+}
+
+/* The remote IPL command: dboot22s (dual path) writes it to 42P0nnnn (P2/P3: 42006012 = X'100'; P4: 42000000/1 =
+ * X'20000000') after storing OOENTRY as the PC of its own IPL state block (real words 32-51).  The other OCP starts
+ * from that state block exactly as OCP 0 did (cpu_bootstrap_psd_93). */
+static bool cpu_remote_ipl_write(system_t *sys, uint32_t n, uint32_t val)
+{
+    if ((val != 0x100u && val != 0x20000000u) || sys->ocps_configured < 2u || sys->ocps_running >= 2u) return true;
+    const unsigned me = sys->cur_ocp;
+    /* Start from a copy of the starting OCP's CPU state: fields cpu_init and the supervisor's earlier image-store writes set up
+     * (trap stack, tables) are not zero.  The registers are then loaded from the restart state, and the transient state cleared. */
+    sys->cpus[1] = sys->cpus[me];
+    sys->cpus[1].ocp_port = sys->cpus[me].ocp_port ^ 1u;       /* the paired SCU/SAC port: SSR's processor identity and the IST segment (8192 + port) */
+    sys->cpus[1].pending_interrupts = 0; sys->cpus[1].trap_depth = 0; sys->cpus[1].idle = false; sys->cpus[1].halted = false;
+    ocp_ctx_save(sys, &g_ocp_ctx[me]);
+    g_ocp_ctx[1] = g_ocp_ctx[me];                 /* the same image-store block 0 and a clean TLB/VM state to start */
+    memset(g_ocp_ctx[1].tlb, 0, sizeof g_ocp_ctx[1].tlb);
+    g_ocp_ctx[1].credit_armed = g_ocp_ctx[1].steered_depth_credit = g_ocp_ctx[1].insn_active = false;
+    g_ocp_ctx[1].is_read_trapped = false; g_ocp_ctx[1].it_beats_last = sys->master_beats;
+    ocp_ctx_load(sys, &g_ocp_ctx[1]);
+    sys->cur_ocp = 1; sys->cpu = &sys->cpus[1]; mem_select_ocp(1);
+    if ((n >> 24) == 0x40u) {
+        cpu_load_registers_from_real_32(sys);   /* S series: the restart registers only; the OCP keeps its tables */
+        sys->cpu->SSN = (sys->cpu->LNB >> 18) & CPU_SSN_FIELD_MASK;   /* as Activate: the SSN is the stack segment LNB names */
+    }
+    else cpu_bootstrap_psd_93(sys);                                    /* P series: the IPL state block, tables included */
+    sys->cpu->halted = false;
+    fprintf(stderr, "[OCP1] remote IPL (write %08X = %08X): started at PC=%08X beat=%llu\n", n, val, sys->cpu->PC,
+            (unsigned long long)sys->master_beats);
+    ocp_ctx_save(sys, &g_ocp_ctx[1]);
+    ocp_ctx_load(sys, &g_ocp_ctx[me]);
+    sys->cur_ocp = me; sys->cpu = &sys->cpus[me]; mem_select_ocp(me);
+    sys->ocps_running = 2u;
+    g_slice_end = sys->master_beats + ocp_slice_beats();
+    return true;
+}
+
+void system_step(system_t *sys)
+{
+    /* A halted OCP uses no beats, so its slice would never end: hand over at once. */
+    if (sys->ocps_running > 1u && (sys->master_beats >= g_slice_end || sys->cpu->halted)) {
+        system_select_ocp(sys, (sys->cur_ocp + 1u) % sys->ocps_running);
+        g_slice_end = sys->master_beats + ocp_slice_beats();
+    }
+    if (sys->cur_ocp == 1u && getenv("VME_OCP1_TRACE")) {
+        static unsigned n1;
+        const uint32_t pc0 = sys->cpu->PC, lnb0 = sys->cpu->LNB, b0 = sys->cpu->B, acc0 = sys->cpu->ACC;
+        cpu_step(sys);
+        if (n1++ < (unsigned)strtoul(getenv("VME_OCP1_TRACE"), NULL, 10))
+            fprintf(stderr, "[OCP1] %2u PC=%08X insn=%08X LNB=%08X ACC=%08X B=%08X -> PC=%08X\n", n1, pc0, sys->cpu->insn, lnb0, acc0, b0, sys->cpu->PC);
+        return;
+    }
+    cpu_step(sys);
+}
+
+
+/* The register file of the OCP on SCU port `port` (the running OCP's is sys->ocp, a stopped one's is in its saved context). */
+static uint32_t *ocp_reg_by_port(system_t *sys, uint32_t port, uint32_t line)
+{
+    if (line >= 0x25u) return NULL;
+    for (unsigned i = 0; i < sys->ocps_running && i < MAX_OCPS; i++) {
+        if ((sys->cpus[i].ocp_port & 3u) != (port & 3u)) continue;
+        return (i == sys->cur_ocp) ? &sys->ocp.reg[line] : &g_ocp_ctx[i].ocp.reg[line];
+    }
+    return NULL;
+}

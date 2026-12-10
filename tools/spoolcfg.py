@@ -41,9 +41,10 @@ def config():
     # the supervisor takes the first printer for its own log, so SPOOLR's stream must be a second one (LP1)
     lp0 = [l if not l.startswith('DEVICENO=') else 'DEVICENO=1' for l in lp0]
     job0 = [l if not l.startswith('QUEUE=') else 'QUEUE=BATCH' for l in block(lines, 'STREAM=JOB0')]
-    return (['QUEUES=2'] + block(lines, 'QUEUE=LP') + block(lines, 'QUEUE=BATCH') +
+    # MAILER asks SPOOLR for its mail files as a local stream named MAILER on the MAIL queue; without them it gets flag 206 "user not known"
+    return (['QUEUES=3'] + block(lines, 'QUEUE=LP') + block(lines, 'QUEUE=BATCH') + block(lines, 'QUEUE=MAIL') +
             ['REMOTES=1'] + block(lines, 'REMOTE=LOCAL') +
-            ['STREAMS=3'] + lp0 + job0 + CARD_READER)
+            ['STREAMS=4'] + lp0 + job0 + CARD_READER + block(lines, 'STREAM=MAILER'))
 
 
 MODULE = '''%%externalintegerfnspec dcreate(%%string (6) user, %%string (11) file, %%integer fsys, nkb, type)

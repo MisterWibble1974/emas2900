@@ -16,7 +16,8 @@ import shutil
 import sys
 
 ROOT = os.path.join(os.path.dirname(os.path.abspath(__file__)), '..')
-SRC = os.path.join(ROOT, 'emas2', 'ftrans')
+import subprocess
+SRC = subprocess.check_output([os.path.join(ROOT, 'tools', 'srcpatch.sh'), 'emas2/ftrans', 'ftrans'], text=True).strip()   # the sources with patches/ftrans.patch applied
 
 
 def read(path):

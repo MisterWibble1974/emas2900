@@ -248,12 +248,12 @@ void test_scu1_tcb_completion_raises_irq() {
     mem_write32_phys(&test_sys, 0x2000 + TCBR_OFFSET, 0);
 
     /* Clear any pending interrupts from setup */
-    test_sys.cpu.pending_interrupts = 0;
+    test_sys.cpu->pending_interrupts = 0;
 
     /* Trigger channel I/O via CFLAGA */
     cpu_image_store_write(&test_sys, 0x60000000U, 0x8000000000000001ULL);
 
-    ASSERT_TRUE((test_sys.cpu.pending_interrupts & (1U << INT_PRIO_CONSOLE_IO)) != 0,
+    ASSERT_TRUE((test_sys.cpu->pending_interrupts & (1U << INT_PRIO_CONSOLE_IO)) != 0,
                 "CFLAGA trigger raises INT_PRIO_CONSOLE_IO");
 
     /* After trigger, polling PCFLAGA must read 0 so FIREIO's CST poll completes */
@@ -325,6 +325,198 @@ void test_scu1_fireio_handshake() {
     printf("SCU1 FIREIO handshake PASSED\n");
 }
 
+/* DCU1 activate words as CHOPSUPE and gdc03s write them (high word = TCB virtual address, low word =
+ * op<<24 | stream) and chained TCBs (NTCB, chain flag 0x00400000). */
+void test_scu1_dcu1_activate_and_chain() {
+    printf("=== Testing SCU1 DCU1 activate word and TCB chains ===\n");
+    setup_test_system();
+    scu1_init();
+    scu1_configure_devices(&test_sys);
+    const uint32_t A = 0x2000, B = 0x2100;
+
+    /* Connect sets the stream's state and runs no TCB. */
+    mem_write32_phys(&test_sys, A + TCB0_OFFSET, TCB_CMD_REWIND);
+    mem_write32_phys(&test_sys, A + TCBR_OFFSET, 0);
+    scu1_block3_write64(&test_sys, SCU1_REG_CFLAGA, ((uint64_t)A << 32) | 0x03000005u);
+    ASSERT_EQ(0U, mem_read32_phys(&test_sys, A + TCBR_OFFSET), "connect activate runs no TCB");
+    ASSERT_EQ(0ULL, scu1_block3_read64(&test_sys, SCU1_REG_CFLAGA), "connect activate is accepted (CFLAGA reads 0)");
+
+    /* Start runs the TCB at the virtual address in the high word. */
+    scu1_block3_write64(&test_sys, SCU1_REG_CFLAGA, ((uint64_t)A << 32) | 0x01000005u);
+    ASSERT_EQ(TCBR_OK_MASK, mem_read32_phys(&test_sys, A + TCBR_OFFSET), "start activate runs the TCB at TCBAD");
+
+    /* A chain: A has the chain flag and NTCB=B; B is an unsupported command, so it answers with an error. */
+    mem_write32_phys(&test_sys, A + TCB0_OFFSET, TCB_CMD_REWIND | 0x00400000u);
+    mem_write32_phys(&test_sys, A + TCB4_OFFSET, B);
+    mem_write32_phys(&test_sys, A + TCBR_OFFSET, 0);
+    mem_write32_phys(&test_sys, B + TCB0_OFFSET, 0x7Fu);  /* an op the model does not know */
+    mem_write32_phys(&test_sys, B + TCBR_OFFSET, 0);
+    scu1_block3_write64(&test_sys, SCU1_REG_CFLAGA, ((uint64_t)A << 32) | 0x01000005u);
+    ASSERT_EQ(TCBR_OK_MASK, mem_read32_phys(&test_sys, A + TCBR_OFFSET), "chain: first TCB completes");
+    ASSERT_EQ(TCBR_ERROR_MASK, mem_read32_phys(&test_sys, B + TCBR_OFFSET), "chain: NTCB is followed");
+
+    /* Without the chain flag NTCB is ignored. */
+    mem_write32_phys(&test_sys, A + TCB0_OFFSET, TCB_CMD_REWIND);
+    mem_write32_phys(&test_sys, B + TCBR_OFFSET, 0);
+    scu1_block3_write64(&test_sys, SCU1_REG_CFLAGA, ((uint64_t)A << 32) | 0x01000005u);
+    ASSERT_EQ(0U, mem_read32_phys(&test_sys, B + TCBR_OFFSET), "chain flag clear: NTCB not followed");
+
+    /* A TCB that points at itself stops at the hop limit instead of looping. */
+    mem_write32_phys(&test_sys, A + TCB0_OFFSET, TCB_CMD_REWIND | 0x00400000u);
+    mem_write32_phys(&test_sys, A + TCB4_OFFSET, A);
+    scu1_block3_write64(&test_sys, SCU1_REG_CFLAGA, ((uint64_t)A << 32) | 0x01000005u);
+    ASSERT_TRUE(true, "looped chain terminates");
+
+    /* Disconnect is accepted without running a TCB. */
+    mem_write32_phys(&test_sys, B + TCBR_OFFSET, 0);
+    scu1_block3_write64(&test_sys, SCU1_REG_CFLAGA, ((uint64_t)B << 32) | 0x02000005u);
+    ASSERT_EQ(0U, mem_read32_phys(&test_sys, B + TCBR_OFFSET), "disconnect activate runs no TCB");
+    teardown_test_system();
+    printf("SCU1 DCU1 activate and chain PASSED\n");
+}
+
+/* What S-series GROPE does to find a stream (grope22s.imp DO): connect and wait for the connect-term interrupt
+ * word, then send-properties (8 bytes) and sense (12 bytes), each completed through the TCB response. */
+void test_scu1_dcu1_stream_discovery() {
+    printf("=== Testing SCU1 DCU1 stream discovery ===\n");
+    setup_test_system();
+    scu1_init();
+    scu1_configure_devices(&test_sys);
+    test_sys.device_layout.num_devices = 1;
+    memset(&test_sys.device_layout.devices[0], 0, sizeof test_sys.device_layout.devices[0]);
+    test_sys.device_layout.devices[0].port = 2;
+    test_sys.device_layout.devices[0].trunk = 0;
+    strcpy(test_sys.device_layout.devices[0].stream, "1");
+    strcpy(test_sys.device_layout.devices[0].type, "terminal");
+    const uint32_t T = 0x2000, BUF = 0x3000;
+    uint32_t w;
+
+    /* Connect to a stream with no device: no interrupt, so GROPE would find nothing there. */
+    scu1_block3_write64(&test_sys, 0x60000000U | (2u << 22), ((uint64_t)T << 32) | 0x03000000u | 7u);
+    ASSERT_TRUE(!scu1_interrupt_words_pending(), "connect to an absent stream raises no interrupt");
+
+    /* Connect to stream 1 on port 2: connect-term interrupt word = DCU<<24 | 0x201000 | stream. */
+    scu1_block3_write64(&test_sys, 0x60000000U | (2u << 22), ((uint64_t)T << 32) | 0x03000000u | 1u);
+    ASSERT_TRUE(scu1_peek_interrupt_word(&w), "connect to a present stream queues an interrupt word");
+    ASSERT_EQ(0x02201001U, w, "connect-term word names DCU, CONNECT TERM and stream");
+    scu1_pop_interrupt_word();
+    ASSERT_TRUE(!scu1_interrupt_words_pending(), "popping empties the queue");
+
+    /* Send properties: the terminal's OP property word lands in the buffer. */
+    mem_write32_phys(&test_sys, T + TCB0_OFFSET, 0x2C40400Eu);
+    mem_write32_phys(&test_sys, T + TCB2_OFFSET, 8);
+    mem_write32_phys(&test_sys, T + TCB3_OFFSET, BUF);
+    mem_write32_phys(&test_sys, T + TCB4_OFFSET, 0);
+    mem_write32_phys(&test_sys, T + TCBR_OFFSET, 0);
+    mem_write32_phys(&test_sys, BUF, 0xFFFFFFFFu);
+    scu1_block3_write64(&test_sys, 0x60000000U | (2u << 22), ((uint64_t)T << 32) | 0x01000000u | 1u);
+    ASSERT_EQ(TCBR_OK_MASK, mem_read32_phys(&test_sys, T + TCBR_OFFSET), "send-properties completes");
+    ASSERT_EQ(0x08000001U, mem_read32_phys(&test_sys, BUF), "send-properties writes the OP property word");
+    ASSERT_TRUE(scu1_peek_interrupt_word(&w), "start queues a termination interrupt");
+    ASSERT_EQ(0x02208001U, w, "termination word = DCU, STREAM INT, TTERM, stream");
+    scu1_pop_interrupt_word();
+
+    /* Sense: 12 bytes, zeroed. */
+    for (int i = 0; i < 3; i++) mem_write32_phys(&test_sys, BUF + 4 * i, 0xFFFFFFFFu);
+    mem_write32_phys(&test_sys, T + TCB0_OFFSET, 0x2C404004u);
+    mem_write32_phys(&test_sys, T + TCB2_OFFSET, 12);
+    mem_write32_phys(&test_sys, T + TCBR_OFFSET, 0);
+    scu1_block3_write64(&test_sys, 0x60000000U | (2u << 22), ((uint64_t)T << 32) | 0x01000000u | 1u);
+    ASSERT_EQ(TCBR_OK_MASK, mem_read32_phys(&test_sys, T + TCBR_OFFSET), "sense completes");
+    ASSERT_EQ(0U, mem_read32_phys(&test_sys, BUF + 8), "sense zeroes all 12 bytes");
+    scu1_pop_interrupt_word();
+
+    /* Identify completes with no data. */
+    mem_write32_phys(&test_sys, T + TCB0_OFFSET, 0x2F00400Au);
+    mem_write32_phys(&test_sys, T + TCB2_OFFSET, 0);
+    mem_write32_phys(&test_sys, T + TCBR_OFFSET, 0);
+    scu1_block3_write64(&test_sys, 0x60000000U | (2u << 22), ((uint64_t)T << 32) | 0x01000000u | 1u);
+    ASSERT_EQ(TCBR_OK_MASK, mem_read32_phys(&test_sys, T + TCBR_OFFSET), "identify completes");
+    scu1_pop_interrupt_word();
+    teardown_test_system();
+    printf("SCU1 DCU1 stream discovery PASSED\n");
+}
+
+/* Disc commands over a DCU1 stream: label read after restore, and a positioned write then read back. */
+void test_scu1_dcu1_disc() {
+    printf("=== Testing SCU1 DCU1 disc commands ===\n");
+    setup_test_system();
+    scu1_init();
+    scu1_configure_devices(&test_sys);
+    const char *img = "scu1_disc_test.img";
+    FILE *f = fopen(img, "wb");
+    ASSERT_TRUE(f != NULL, "create the test disc image");
+    const dcu2_drive_spec_t *sp0 = dcu2_get_drive_spec(DCU2_DRIVE_EDS100);
+    const uint32_t pages = (uint32_t)sp0->cylinders * sp0->heads_per_cyl * sp0->sectors_per_track;
+    fseek(f, (long)pages * 4096 - 1, SEEK_SET); fputc(0, f);
+    fseek(f, 0, SEEK_SET); fwrite("VOL EMAS01 LABEL", 1, 16, f);
+    fclose(f);
+    ASSERT_EQ(0, dcu2_init_with_drive(&test_sys, DCU2_DRIVE_EDS100), "init EDS100");
+    ASSERT_EQ(0, dcu2_load_image(&test_sys, img), "load the disc image");
+
+    test_sys.device_layout.num_devices = 1;
+    memset(&test_sys.device_layout.devices[0], 0, sizeof test_sys.device_layout.devices[0]);
+    test_sys.device_layout.devices[0].port = 1;
+    strcpy(test_sys.device_layout.devices[0].stream, "0");
+    strcpy(test_sys.device_layout.devices[0].type, "EDS100");
+    const uint32_t T = 0x2000, BUF = 0x3000, act = 0x60000000U | (1u << 22);
+    const uint64_t start = ((uint64_t)T << 32) | 0x01000000u;
+
+    /* Sense returns the disc class in its first word. */
+    mem_write32_phys(&test_sys, T + TCB0_OFFSET, 0x2C004004u);
+    mem_write32_phys(&test_sys, T + TCB1_OFFSET, 1);
+    mem_write32_phys(&test_sys, T + TCB2_OFFSET, 32);
+    mem_write32_phys(&test_sys, T + TCB3_OFFSET, BUF);
+    mem_write32_phys(&test_sys, T + TCB4_OFFSET, 0);
+    mem_write32_phys(&test_sys, T + TCBR_OFFSET, 0);
+    scu1_block3_write64(&test_sys, act, start);
+    ASSERT_EQ(TCBR_OK_MASK, mem_read32_phys(&test_sys, T + TCBR_OFFSET), "disc sense completes");
+    ASSERT_EQ(0x80000000U, mem_read32_phys(&test_sys, BUF + 24), "disc sense word 6 (SENSE4) says a medium is mounted");
+
+    /* Label read: restore (FN 0x20) and read 80 bytes, the buffer named through the STE. */
+    mem_write32_phys(&test_sys, T + TCB0_OFFSET, 0x2000C012u);
+    mem_write32_phys(&test_sys, T + TCB2_OFFSET, 80);
+    mem_write32_phys(&test_sys, T + 28, 0x20000000u);     /* INIT FN at byte 28 */
+    mem_write32_phys(&test_sys, T + TCBR_OFFSET, 0);
+    mem_write32_phys(&test_sys, BUF, 0);
+    scu1_block3_write64(&test_sys, act, start);
+    ASSERT_EQ(TCBR_OK_MASK, mem_read32_phys(&test_sys, T + TCBR_OFFSET), "label read completes");
+    ASSERT_EQ(0x3031204CU, mem_read32_phys(&test_sys, BUF), "label read returns the sector's data after its 8-byte key (\"01 L\")");
+
+    /* Write cylinder 1, head 2, sector 2, then read it back from another buffer. */
+    for (int i = 0; i < 4096; i += 4) mem_write32_phys(&test_sys, 0x4000 + i, 0xA5000000u | (uint32_t)i);
+    mem_write32_phys(&test_sys, T + TCB0_OFFSET, 0x20408023u);
+    mem_write32_phys(&test_sys, T + TCB2_OFFSET, 4096);
+    mem_write32_phys(&test_sys, T + TCB3_OFFSET, 0x4000);
+    mem_write32_phys(&test_sys, T + 28, 0x1C000000u);           /* FN = seek; SEG byte (29) unused */
+    mem_write32_phys(&test_sys, T + 30, 0x00010200u | 0u);      /* CYL = 1 (30-31), HEAD = 2 (32), HDLIMIT = 0 */
+    mem_write32_phys(&test_sys, T + 36, 0x00000200u);           /* SHEAD (36-37) = 0, SECT (38) = 2 */
+    mem_write32_phys(&test_sys, T + TCBR_OFFSET, 0);
+    scu1_block3_write64(&test_sys, act, start);
+    ASSERT_EQ(TCBR_OK_MASK, mem_read32_phys(&test_sys, T + TCBR_OFFSET), "positioned write completes");
+    uint8_t chk[8];
+    const uint32_t lba = (1u * sp0->heads_per_cyl + 2u) * sp0->sectors_per_track + 1u;
+    ASSERT_EQ(8, dcu2_read_bytes(&test_sys, lba, 4, chk, 8), "read the written page from the image");
+    ASSERT_TRUE(chk[0] == 0xA5 && chk[3] == 0x04 && chk[4] == 0xA5, "the page landed at (cyl*heads+head)*sectors+sect-1");
+
+    mem_write32_phys(&test_sys, T + TCB0_OFFSET, 0x20408022u);
+    mem_write32_phys(&test_sys, T + TCB3_OFFSET, 0x5000);
+    mem_write32_phys(&test_sys, T + TCBR_OFFSET, 0);
+    scu1_block3_write64(&test_sys, act, start);
+    ASSERT_EQ(TCBR_OK_MASK, mem_read32_phys(&test_sys, T + TCBR_OFFSET), "positioned read completes");
+    ASSERT_EQ(0xA5000FFCU, mem_read32_phys(&test_sys, 0x5000 + 0xFFC), "read-back matches the written page");
+
+    /* Out of range cylinder fails. */
+    mem_write32_phys(&test_sys, T + 30, 0xFFFF0200u);
+    mem_write32_phys(&test_sys, T + TCBR_OFFSET, 0);
+    scu1_block3_write64(&test_sys, act, start);
+    ASSERT_EQ(TCBR_ERROR_MASK, mem_read32_phys(&test_sys, T + TCBR_OFFSET), "an out-of-range cylinder fails the TCB");
+    dcu2_shutdown(&test_sys);
+    remove(img);
+    teardown_test_system();
+    printf("SCU1 DCU1 disc commands PASSED\n");
+}
+
 int main() {
     printf("=== Starting SCU1 Implementation Tests ===\n");
     
@@ -336,6 +528,9 @@ int main() {
     test_scu1_tcb_read_from_tape();
     test_scu1_tcb_completion_raises_irq();
     test_scu1_fireio_handshake();
+    test_scu1_dcu1_activate_and_chain();
+    test_scu1_dcu1_stream_discovery();
+    test_scu1_dcu1_disc();
     
     printf("=== All SCU1 Tests PASSED ===\n");
     printf("SCU1 implementation is ready for EMAS2 bootstrap compatibility testing.\n");

@@ -33,6 +33,15 @@
 #define TCB_CMD_REWIND           0x38U          /* Rewind stream */
 #define TCB_CMD_SKIPD            0x200U         /* Skip data (EMAS stboot1s.asm SKIPD X'200') */
 #define TCB_CMD_SKIPW            0x68U          /* Skip words */
+#define TCB_CMD_SENSE            0x04U          /* Sense (disc23s.imp:915, GROPE SENSE 0x2C404004) */
+#define TCB_CMD_IDENTIFY         0x0AU          /* Identify (gdc03s.imp:1271, 0x2F00400A) */
+#define TCB_CMD_SENDPROP         0x0EU          /* Send property codes (GROPE SENDPROP 0x2C40400E) */
+
+/* DCU1 interrupt word (INTWD, gdc03s.imp:689 / grope22s.imp DO): DCU number<<24 | flags | stream. */
+#define DCU_INT_STREAM_INT       0x00200000U
+#define DCU_INT_TTERM            0x00008000U    /* a TCB terminated */
+#define DCU_INT_CONNECT_TERM     0x00201000U    /* stream connected */
+#define DCU_INT_DISCONNECT_TERM  0x00202000U
 
 /* SCU1 Block 3 Status Values */
 /* TCBR success rule (stboot1s.asm FIREWR and supervisor/enter18s.imp): the
@@ -40,7 +49,7 @@
  * TCBR AND OKMASK is zero. So a response is success when it is non-zero and
  * bits 31 and 30 are clear. The value 0x1 meets this rule, but the exact word
  * the controller writes is not in the project. */
-#define TCBR_OK_MASK             0x00000001U    /* Normal termination (non-zero, bits 31 and 30 clear) */
+#define TCBR_OK_MASK             0x10000001U    /* Normal termination: TERMINATED (0x10000000, grope22s GROPE(3) ignores a stream without it), bits 31 and 30 clear */
 #define TCBR_TM_MASK             TMMASK         /* Transfer marked */
 #define TCBR_ERROR_MASK          0x40000000U    /* Error (sets bit 30, fails the OKMASK test) */
 
@@ -58,5 +67,14 @@ bool scu1_is_scu1_infrastructure(system_t *sys);
 
 /* SCU1 Device Configuration */
 void scu1_configure_devices(system_t *sys);
+
+/* DCU1 interrupt words queued by activate operations.  The class-4 delivery path in cpu.c uses the oldest
+ * as the interrupt's parameter (peek), and removes it once the interrupt has been taken (pop). */
+bool scu1_peek_interrupt_word(uint32_t *word);
+void scu1_pop_interrupt_word(void);
+bool scu1_interrupt_words_pending(void);
+
+/* Called every few thousand beats: host console input for an S-series terminal stream. */
+void scu1_poll(system_t *sys);
 
 #endif
