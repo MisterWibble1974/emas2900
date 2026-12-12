@@ -87,7 +87,7 @@ int main(void)
     char line[256];
     int n = 0, bad = 0;
     g_sys = calloc(1, sizeof(system_t));
-    mem_init(g_sys); cpu_init(g_sys);
+    cpu_init(g_sys); mem_init(g_sys);   /* mem_init writes through sys->cpu, which cpu_init sets */
     while (fgets(line, sizeof line, stdin)) {
         if (line[0] == '#' || line[0] == '\n') continue;
         int r = check_line(line);

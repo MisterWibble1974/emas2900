@@ -81,6 +81,27 @@ bool scu1_is_scu1_infrastructure(system_t *sys)
     return infrastructure == SCU1_INFRA_CODE;
 }
 
+/* Block 1 (S series, DCU2).  Address = 0010 | DMN (bits 4-9, the SCU port) | line.  The only location EMAS uses is line
+ * 0x10, written with X'00180000' by chop22bs.imp:1893-1895 for each DCU2 before it sets up the Unit Table.  What the value
+ * means is not documented (PSD 2.5.1 5/5 calls block 1 reserved); it is recorded so a DCU2 can be told it has been
+ * initialised.  Any other line is refused, as a non-existent location. */
+static uint32_t g_dcu2_init_word[64];
+static bool g_dcu2_init_seen[64];
+
+bool scu1_block1_write(system_t *sys, uint32_t n, uint32_t val)
+{
+    (void)sys;
+    const unsigned port = (n >> 22) & 0x3Fu;
+    if ((n & 0x3FFFFFu) != 0x10u) return false;
+    g_dcu2_init_word[port] = val;
+    g_dcu2_init_seen[port] = true;
+    if (getenv("VME_DCU_TRACE"))
+        fprintf(stderr, "[DCU2] port %u initialise write 0x%08X\n", port, val);
+    return true;
+}
+
+bool scu1_dcu2_initialised(unsigned port) { return port < 64u && g_dcu2_init_seen[port]; }
+
 void scu1_init(void)
 {
     g_intq_head = g_intq_count = 0;
@@ -557,7 +578,11 @@ static void scu1_process_tcb(system_t *sys, uint32_t tcb_base, uint32_t port, ui
         scu1_ram_write32(sys, tcb_base + TCBR_OFFSET, resp);
         g_scu1_ports[0].tcb_response = resp;
     } else if (dev_present && scu1_is_disc_class(dp0) && op != TCB_CMD_SENDPROP && op != TCB_CMD_IDENTIFY) {
+        FILE *save_fp = NULL; dcu2_drive_type_t save_type = sys->dcu2.drive_type;
+        const bool own = dcu2_unit_select(sys, port, strm, &save_fp, &save_type);
+        if (getenv("VME_DISCLOG")) fprintf(stderr, "[DISC] port %u stream %u %s\n", port, strm, own ? "own image" : "shared image");
         uint32_t resp = scu1_disc_command(sys, tcb_base, op, cmd, dp0);
+        if (own) { sys->dcu2.image_fp = save_fp; sys->dcu2.drive_type = save_type; }
         scu1_ram_write32(sys, tcb_base + TCBR_OFFSET, resp);
         g_scu1_ports[0].tcb_response = resp;
     } else if (op == TCB_CMD_SENDPROP || op == TCB_CMD_SENSE || op == TCB_CMD_IDENTIFY) {
@@ -569,7 +594,22 @@ static void scu1_process_tcb(system_t *sys, uint32_t tcb_base, uint32_t port, ui
         if (n > tcb_desc) n = tcb_desc;
         if (n) {
             uint32_t w[3] = {0, 0, 0}, phys;
-            if (op == TCB_CMD_SENDPROP) {
+            if (op == TCB_CMD_SENDPROP && (cmd & 0x00010000u) && scu1_dcu2_initialised(port)) {
+                /* A DCU2's STREAM properties (command X'2C41400E', as against X'2C40400E' for the device's): grope22s's first
+                 * read of each stream (DEV = byte 0: high nibble 0 = no such stream, 1 = no more streams, else it exists)
+                 * and chop22bs's init read of stream 1, whose byte 5 is the DCU hardware number (DCU2HWN; sup29gs IST14I
+                 * reports "Unit int.??" if that is 0).  The hardware number is the SCU port.  Only the fields EMAS reads
+                 * are modelled; the rest of the word is zero. */
+                uint32_t p0, p1, last = 0;
+                for (int i = 0; i < sys->device_layout.num_devices && i < MAX_DEVICES; i++) {
+                    const device_info_t *d = &sys->device_layout.devices[i];
+                    const uint32_t ds = (uint32_t)strtoul(d->stream, NULL, 0);
+                    if (d->port == port && d->trunk == 0 && ds > last) last = ds;
+                }
+                const bool exists = cpu_stream_properties(sys, port, 0, strm, &p0, &p1);
+                w[0] = exists ? 0x20000000u : (strm > last ? 0x10000000u : 0u);
+                w[1] = (port & 0xFFu) << 16;
+            } else if (op == TCB_CMD_SENDPROP) {
                 uint32_t p0 = 0, p1 = 0;
                 if (cpu_stream_properties(sys, port, 0, strm, &p0, &p1)) { w[0] = p0; w[1] = p1; }
             }
@@ -677,6 +717,71 @@ static bool scu1_run_chain(system_t *sys, uint32_t tcb_base, uint32_t port, uint
     return true;
 }
 
+
+/* ---- S series DCU2 ------------------------------------------------------------------------------------------------
+ * EMAS starts a DCU2 stream with a hardware CALL through its Unit Table entry (grope22s.imp FIRE IO, gdc03s.imp FIRE DCU2).
+ * The entry's first two words are the descriptor X'E7000000', PP; FMN, SP, STRM and FLAGS follow at +8.  The call returns
+ * 0 in ACC if the stream accepted the request; the TCB chain then runs and completion is a class-14 (Unit) interrupt whose
+ * parameter is (sub-class << 16) | the entry's index in the Unit Table (sup29gs.imp IST14I: entry = UT VA + (param & X'FFFF') * 64;
+ * sub-class 0 normal termination, 1 abnormal termination, 4 attention).  UTBA (OCP line 5) holds the table's address. */
+#define SCU1_UNITQ_SIZE 64
+static uint32_t g_unitq[SCU1_UNITQ_SIZE];
+static unsigned g_unitq_head, g_unitq_count;
+
+bool scu1_unit_peek(uint32_t *word)
+{
+    if (g_unitq_count == 0) return false;
+    *word = g_unitq[g_unitq_head];
+    return true;
+}
+void scu1_unit_pop(void)
+{
+    if (g_unitq_count == 0) return;
+    g_unitq_head = (g_unitq_head + 1) % SCU1_UNITQ_SIZE;
+    g_unitq_count--;
+}
+bool scu1_unit_pending(void) { return g_unitq_count != 0; }
+
+static void scu1_queue_unit(system_t *sys, uint32_t word)
+{
+    if (g_unitq_count < SCU1_UNITQ_SIZE) {
+        g_unitq[(g_unitq_head + g_unitq_count) % SCU1_UNITQ_SIZE] = word;
+        g_unitq_count++;
+    }
+    cpu_raise_interrupt(sys, INT_PRIO_UNIT);
+}
+
+bool scu1_unit_call(system_t *sys, uint32_t ut_va, uint32_t act, uint32_t tcb_va, uint32_t *result)
+{
+    uint32_t ph, w8;
+    *result = 0;
+    if (!scu1_translate_read(sys, ut_va + 8u, &ph)) return false;
+    w8 = mem_read32_phys(sys, ph);
+    const uint32_t port = w8 >> 24, strm = (w8 >> 8) & 0xFFu;
+    const uint32_t utba = sys->ocp.reg[5];
+    const uint32_t index = (ut_va - utba) / 64u;
+    if (scu1_trace() || getenv("VME_DCU_TRACE"))
+        fprintf(stderr, "[DCU2] @%llu unit call UT %08X (index %u) fmn %u stream %u act %u TCB %08X\n",
+                (unsigned long long)sys->master_beats, ut_va, index, port, strm, act, tcb_va);
+    switch (act) {
+        case 2u: {                                   /* START STREAM: run the TCB chain, then interrupt */
+            uint32_t tcb;
+            if (!scu1_translate_read(sys, tcb_va, &tcb)) { *result = 1; return true; }
+            g_mt_abterm = false;
+            const bool done = scu1_run_chain(sys, tcb, port, strm);
+            if (done) scu1_queue_unit(sys, (g_mt_abterm ? 1u : 0u) << 16 | (index & 0xFFFFu));
+            return true;
+        }
+        case 1u: case 5u: case 6u:                   /* reserve, release, reset: accepted; completion is a "control term" unit
+                                                      * interrupt (any sub-class but 0, 1 and 4: IST14I gives it the DCU1 connect-term
+                                                      * word X'201000', which is what GROPE's PINT wait after FIRE IO(0,1) is for) */
+            scu1_queue_unit(sys, 2u << 16 | (index & 0xFFFFu));
+            return true;
+        default:
+            *result = 1;
+            return true;
+    }
+}
 
 /* Host console input for the S-series terminal: the same COMMAND / prompt / ENTER / read sequence the GPC path uses
  * (cpu.c gpc_host_poll), fed from VME_OPER_INPUT=<file> or VME_OPER_STDIN=1. */

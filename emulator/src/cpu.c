@@ -2443,7 +2443,19 @@ static void op_st(system_t *sys, uint8_t reg, uint32_t operand) {
     uint8_t acs = cpu_get_acs(sys);
     if (cpu_store_to_literal(sys, 0x48)) { sys->master_beats += 2; return; }
     if (sys->cpu->insn_form == ADDR_B) {          /* `ST %B`: the operand is the B register itself */
-        sys->cpu->B = sys->cpu->ACC;
+        /* Order Code 5.3: B is shorter than a 64 or 128-bit ACC, so it receives the LEAST significant word, and
+         * non-zero bits truncated above it are an interrupt.  EMAS's LINT/LINTPT build a result with `ST %B` then
+         * `OR %B` at ACS = 64. */
+        uint32_t low = sys->cpu->ACC, lost = 0u;
+        if (acs == 2)      { low = sys->cpu->ACC_HI; lost = sys->cpu->ACC; }
+        else if (acs == 3) { low = sys->cpu->ACC_Q3; lost = sys->cpu->ACC | sys->cpu->ACC_HI | sys->cpu->ACC_Q2; }
+        if (lost != 0u) {
+            fprintf(stderr, "[CPU] ST 48 %%B at 0x%08X: the truncated bits are non-zero -- interrupt, ACC unaltered\n",
+                    sys->cpu->PC);
+            cpu_raise_trap(sys, VECT_PROGRAM_TRAP, sys->cpu->PC);
+            return;
+        }
+        sys->cpu->B = low;
         sys->master_beats += 2;
         return;
     }
@@ -3669,15 +3681,19 @@ static void op_prcl(system_t *sys, uint8_t reg, uint32_t operand) {
     uint32_t lit = insn_n_unsigned(sys) & 0x7Fu;
     /* b) SF even -> increment by 1. */
     bool aligned = ((sys->cpu->SF & 4u) == 0u);   /* SF even as a word number */
-    if (aligned) sys->cpu->SF += 4;
+    /* SF is not moved until the store can be made: a page fault restarts the instruction from the registers saved
+     * at the fault, and a PRCL that had already aligned SF pushed the link one word too high (the IMP80 compiler's
+     * "Address error" on a second compile: its stack crossed into a page not in store). */
+    const uint32_t slot = sys->cpu->SF + (aligned ? 4u : 0u);
     /* c) Stack the (SSN << 18) | (OLD LNB << 2) descriptor at SF, bit 31 set
      * when b) fired, then SF++.  The same layout STLN/STSF write (4.7). */
     uint32_t desc = cpu_stack_descriptor(sys, sys->cpu->LNB);
     if (aligned) desc |= 1u;           /* "bit 31" counts from the left: it is the LOW bit */
-    uint32_t phys = mmu_translate_write(sys, sys->cpu->SF);
-    if (phys != ~0u) mem_write32_phys(sys, phys, desc);
-    sys->cpu->TOS = sys->cpu->SF;
-    sys->cpu->SF += 4;
+    uint32_t phys = mmu_translate_write(sys, slot);
+    if (phys == ~0u) { sys->master_beats += 2; return; }
+    mem_write32_phys(sys, phys, desc);
+    sys->cpu->TOS = slot;
+    sys->cpu->SF = slot + 4u;
     /* d) ASF: the operand is a signed number of words (4.6). */
     sys->cpu->SF += lit * 4u;
     sys->master_beats += 2;
@@ -4315,6 +4331,37 @@ static bool cpu_system_call(system_t *sys, uint32_t desc0, uint32_t j, uint32_t 
     return true;
 }
 
+/* The hardware half of a CALL through a Unit Table entry.  RALN_8 has put LNB at the frame PRCL started, so:
+ *     LNB+0   PRCL's stack descriptor (old LNB; bit 0 set if PRCL aligned SF first)
+ *     LNB+4..LNB+16   the link words and the reserve PRCL_4 made (a real CALL would write the link at +4/+8)
+ *     LNB+20  activate word          LNB+24 the TCB descriptor (X'2800000E') LNB+28 the TCB's virtual address
+ * Nothing is entered: the frame is popped, as EXIT would, ACC gets 0 (accepted) or an error code, and execution goes on
+ * at the next instruction. */
+static void cpu_unit_call(system_t *sys, uint32_t ut_va)
+{
+    const uint32_t f = sys->cpu->LNB;
+    uint32_t w[8];
+    for (int i = 0; i < 8; i++) {
+        uint32_t p = mmu_translate_check(sys, f + 4u * (uint32_t)i);
+        if (p == ~0u) return;                                  /* the interrupt is taken and the CALL restarted */
+        w[i] = mem_read32_phys(sys, p);
+    }
+    uint32_t result = 0;
+    if ((w[6] >> 24) != 0x28u) {                               /* not the TCB descriptor EMAS pushes */
+        fprintf(stderr, "[DCU2] unit call: no TCB descriptor at LNB+24 (%08X %08X)\n", w[6], w[7]);
+        result = 1;
+    } else if (!scu1_unit_call(sys, ut_va, w[5], w[7], &result)) {
+        return;
+    }
+    sys->cpu->SF = f - ((w[0] & 1u) ? 4u : 0u);                /* pop the frame ... */
+    sys->cpu->LNB = (f & 0xFFFC0000u) | (w[0] & 0x3FFFCu);     /* ... and the caller's LNB */
+    sys->cpu->TOS = sys->cpu->SF - 4u;
+    sys->cpu->ACC = result;
+    sys->cpu->ACC_HI = 0;                                      /* a 32-bit result: the TCB descriptor's halves must not linger */
+    sys->cpu->PSR = (sys->cpu->PSR & ~(PSR_ACS_MASK << PSR_ACS_SHIFT)) | (1u << PSR_ACS_SHIFT);
+    sys->master_beats += 8;
+}
+
 static void op_call(system_t *sys, uint8_t reg, uint32_t operand) {
     (void)reg;
     /* PC + insn_len, not a constant +4: 6.8 stacks the UPDATED PC, and a 16-bit CALL is two bytes. */
@@ -4359,6 +4406,13 @@ static void op_call(system_t *sys, uint8_t reg, uint32_t operand) {
             callee_w0 = mem_read32_phys(sys, q0);
             callee_w1 = mem_read32_phys(sys, q1);
             call_code_desc = (callee_w0 >> 30) == 3u;     /* type 3: code (E0/E1 ...) */
+        }
+        /* S series: a CALL through a Unit Table entry (descriptor X'E7000000') is the DCU2 stream activation, done by the
+         * hardware: EMAS's FIRE IO / FIRE DCU2 do PRCL_4, push the activate word and the TCB descriptor, LD the entry's
+         * descriptor, RALN_8, CALL (DR), then ST the result. */
+        if (via_desc && (callee_w0 >> 24) == 0xE7u && cpu_is_scu1(sys)) {
+            cpu_unit_call(sys, desc_at);
+            return;
         }
         callee_addr = desc_at;
         /* `CALL (DR)` is indirect too: the subsystem's ENTER does LD of a command's descriptor-descriptor and
@@ -8437,7 +8491,7 @@ static inline uint32_t cpu_indirect_item(system_t *sys, uint32_t desc_at, bool u
      * every indirect access): the descriptor is left in DR.  imp8004 relies on it -- the second
      * of two `INTEGER(addr) = x` statements stores through `(DR+B)` and plants no LD.
      *
-     * LB (7A, +B form) is the exception: its sheet (7.1) says nothing about DR, and the supervisor plants
+     * LB (CTB+N)+B is the exception: its sheet (7.1) says nothing about DR, and the supervisor plants
      * a size-3 descriptor with LDTB and then does an LB (CTB+N)+B that clobbered it, so the following TCH
      * saw a size-5 DR and trapped.  LSD ((CTB+N)) is NOT an exception: imp8004 compiles
      * `LST(DIRCSEG)=LST(0)&...` as `LSD ((CTB+N))` ... `ST (DR+10)`, which needs the LST array
@@ -8445,10 +8499,11 @@ static inline uint32_t cpu_indirect_item(system_t *sys, uint32_t desc_at, bool u
      * comms segment (local 10) was never made available. */
     uint8_t opc = (uint8_t)INSN_CARD_VALUE(sys->cpu->insn);
     uint8_t kp = (uint8_t)INSN_KPRIME(sys->cpu->insn);
-    /* The LB exception does not cover a PC-relative descriptor (k" = 4): imp8004 compiles the inner INTEGER() of
-     * `INTEGER(base+INTEGER(base+28)+16)` as LB ((PC+N)+B) and plants no LD before the outer (DR+B). */
+    /* The LB exception is for the CTB form only (k" = 5).  imp8004 needs DR loaded by the others: LB ((PC+N)+B) for
+     * the inner INTEGER() of `INTEGER(base+INTEGER(base+28)+16)` before an outer (DR+B), and LB ((XNB+N)+B) in the
+     * comment skipper of its line reader (without it a comment on a line of its own gave "Address error"). */
     uint8_t kd = (uint8_t)INSN_KDOUBLE(sys->cpu->insn);
-    if (!(sys->cpu->PSR & PSR_D) && !(opc == 0x7A && kp == 3 && kd != 4)) { sys->cpu->DR = w0; sys->cpu->DR_HI = addr; }
+    if (!(sys->cpu->PSR & PSR_D) && !(opc == 0x7A && kp == 3 && kd == 5)) { sys->cpu->DR = w0; sys->cpu->DR_HI = addr; }
     return cpu_indirect_desc(sys, w0, addr, use_b);
 }
 
@@ -9829,6 +9884,16 @@ static void gpc_stream_chain(system_t *sys, uint32_t port, uint32_t trunk, uint3
             if (!chains) break;
             continue;
         }
+        /* The disc image holds page data only: no home addresses, ID records or bad-track flags.  So connect,
+         * disconnect, properties, status, sense, search ID and page read/write are all a disc can do here.  Anything
+         * else (the formatter's and labeller's writes, the diagnostic track read) fails rather than "succeed" with
+         * nothing done. */
+        if (is_disc && cmd != 0x01u && cmd != 0x04u && cmd != 0x08u && cmd != 0x09u && cmd != 0x0Eu &&
+            cmd != 0x22u && cmd != 0x23u && cmd != 0x69u) {
+            fprintf(stderr, "[DISC] stream %u: command %02X (LBE %08X) is not modelled -- refused\n", strm, cmd, lbe);
+            failed = true;
+            break;
+        }
         switch (cmd) {
         case 0x08u: if (!present) failed = true; break;                  /* connect a stream with nothing on it */
         case 0x0Eu: if (present) { const uint32_t w[2] = { p0, p1 }; gpc_ale_store(sys, ala, ix, w, 2); } break;
@@ -10382,6 +10447,19 @@ bool cpu_image_store_write(system_t *sys, uint32_t n, uint64_t val)
         }
         fprintf(stderr, "[CPU] image store write to 0x%08X: block 3 is the 64-bit "
                 "external block, whose register access protocol is not implemented\n", n);
+        cpu_raise_trap(sys, VECT_PROGRAM_TRAP, sys->cpu->PC);
+        return false;
+    }
+    /* Block 1 on an S series (SCU1): EMAS initialises a DCU2 by writing X'00180000' to X'20000010' | port << 22
+     * (chop22bs.imp:1893-1895).  PSD 2.5.1 5/5 calls block 1 "Reserved"; the location is known only from EMAS. */
+    if (IMG_BLOCK(n) == 1u && cpu_is_scu1(sys)) {
+        if (!img_access_permitted(sys) && !(sys->cpu->PSR & (PSR_PRIV_MASK << PSR_PRIV_SHIFT))) {
+            cpu_raise_trap(sys, VECT_PROGRAM_TRAP, sys->cpu->PC);
+            return false;
+        }
+        if (scu1_block1_write(sys, n, (uint32_t)val)) return true;
+        fprintf(stderr, "[CPU] image store write to 0x%08X: block 1 (DCU2) defines only line 0x10, the initialise "
+                "write\n", n);
         cpu_raise_trap(sys, VECT_PROGRAM_TRAP, sys->cpu->PC);
         return false;
     }
@@ -11443,6 +11521,8 @@ const char *cpu_int_class_name(uint8_t int_class) {
         case INT_CLASS_EXTRACODE:      return "Extracode";
         case INT_CLASS_EVENT_PENDING:  return "Event pending";
         case INT_CLASS_INSTR_COUNTER:  return "Instruction counter";
+        case INT_CLASS_PRIMITIVE:      return "Primitive";
+        case INT_CLASS_UNIT:           return "Unit";
         default:                       return "?";
     }
 }
@@ -11456,7 +11536,7 @@ static bool cpu_int_class_is_stack_switched(uint8_t c) {
            c == INT_CLASS_MULTIPROC      || c == INT_CLASS_PERIPHERAL ||
            c == INT_CLASS_VIRTUAL_STORE  || c == INT_CLASS_INTERVAL_TIMER ||
            c == INT_CLASS_PROGRAM_ERROR  || c == INT_CLASS_OUT      ||
-           c == INT_CLASS_EVENT_PENDING;
+           c == INT_CLASS_EVENT_PENDING  || c == INT_CLASS_UNIT;
 }
 
 /* This tree's async priorities mapped onto PSD 5.3.4's classes.  Return 0 when
@@ -11470,6 +11550,7 @@ static uint8_t cpu_priority_int_class(uint8_t priority) {
         case INT_PRIO_CONSOLE_IO: return INT_CLASS_EXTERNAL;
         case INT_PRIO_TIMER:      return INT_CLASS_INTERVAL_TIMER;
         case INT_PRIO_EVENT:      return INT_CLASS_EVENT_PENDING;
+        case INT_PRIO_UNIT:       return INT_CLASS_UNIT;
         default:                  return 0;
     }
 }
@@ -11701,6 +11782,7 @@ static const uint8_t prio_to_hw_vector[] = {
     [INT_PRIO_CONSOLE_IO] = VECT_EXTERNAL_SIGNAL,
     [INT_PRIO_TIMER]      = VECT_TIMER_IRQ,
     [INT_PRIO_EVENT]      = VECT_EXTERNAL_SIGNAL,   /* see the note in vme.h */
+    [INT_PRIO_UNIT]       = VECT_IO_COMPLETION,     /* S series class 14; only ever steered through an IST entry */
 };
 
 void cpu_push_trap_frame(system_t *sys, uint8_t vector_offset, uint32_t fault_addr) {
@@ -11819,8 +11901,15 @@ void cpu_arbitrate_interrupts(system_t *sys) {
                 uint32_t dcu_word;
                 if (scu1_peek_interrupt_word(&dcu_word)) { periph_param = dcu_word; dcu_param_used = true; }
             }
-            if (cpu_take_interrupt_psd_53(sys, cls, cls == INT_CLASS_PERIPHERAL ? periph_param : 0u, 0)) {
+            uint32_t unit_word = 0;
+            const bool unit_param_used = (cls == INT_CLASS_UNIT) && scu1_unit_peek(&unit_word);
+            if (cpu_take_interrupt_psd_53(sys, cls, cls == INT_CLASS_PERIPHERAL ? periph_param : (cls == INT_CLASS_UNIT ? unit_word : 0u), 0)) {
                 sys->cpu->pending_interrupts &= ~(1U << p);
+                if (unit_param_used) {
+                    if (getenv("VME_DCU_TRACE")) fprintf(stderr, "[DCU2] @%llu class 14 interrupt taken, parameter %08X\n", (unsigned long long)sys->master_beats, unit_word);
+                    scu1_unit_pop();
+                    if (scu1_unit_pending()) sys->cpu->pending_interrupts |= (1U << p);
+                }
                 if (dcu_param_used) {
                     scu1_pop_interrupt_word();
                     if (scu1_interrupt_words_pending()) sys->cpu->pending_interrupts |= (1U << p);

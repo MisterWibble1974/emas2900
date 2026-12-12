@@ -28,6 +28,7 @@
 #define QUEUE_LEN    64u
 
 static uint32_t queue[QUEUE_LEN][6];
+static uint8_t queue_line[QUEUE_LEN];           /* for a request to read a line's output: the line, else 0 */
 static unsigned head, tail;
 static bool attention_pending;
 static unsigned unanswered;           /* polls since asking: a completion on the stream can overwrite the attention */
@@ -37,7 +38,7 @@ static uint16_t host_stream[LINES];                 /* the mainframe's number fo
 static bool     enabled[LINES];
 static struct { uint8_t b[IN_MAX]; uint32_t n; } input[LINES];      /* waiting for the mainframe to read */
 /* An output line is a circular buffer in the mainframe: its size, how far we have read, how far it has filled. */
-static struct { uint32_t size, taken, filled, prompt; bool waiting; } output[LINES];  /* waiting: for it to drain */
+static struct { uint32_t size, taken, filled, prompt, shown; bool waiting, moved; } output[LINES];  /* waiting: for it to drain */
 
 static uint32_t get32(const uint8_t *p)
 {
@@ -54,6 +55,7 @@ static void queue_message(uint32_t w0, uint32_t w1)
     const unsigned next = (tail + 1u) % QUEUE_LEN;
     if (next == head) { fprintf(stderr, "[FEP] control queue full\n"); return; }
     memset(queue[tail], 0, sizeof queue[tail]);
+    queue_line[tail] = 0u;
     queue[tail][0] = w0;
     queue[tail][1] = w1;
     tail = next;
@@ -78,6 +80,14 @@ static void deliver_held(unsigned line)
     held[line].n -= k;
     if (getenv("VME_FEP_TRACE")) fprintf(stderr, "[FEP] deliver %u bytes on line %u, %u left\n", k, line, held[line].n);
     raw_input(line, piece, k);
+}
+
+/* Ask the mainframe to write a line's output.  A terminal's request is completed as it is sent (fep_to_host). */
+static void want_output(unsigned line)
+{
+    const unsigned at = tail;
+    queue_message((uint32_t)host_stream[line] << 16 | CODE_WANT, 0u);
+    if (tail != at && line >= 16u && line < 48u) queue_line[at] = (uint8_t)line;
 }
 
 static void send_input(unsigned line, const uint8_t *b, uint32_t n)
@@ -136,6 +146,7 @@ static void interrupt(unsigned line, uint8_t letter)
     const unsigned next = (tail + 1u) % QUEUE_LEN;
     if (next == head) { fprintf(stderr, "[FEP] control queue full\n"); return; }
     memset(queue[tail], 0, sizeof queue[tail]);
+    queue_line[tail] = 0u;
     queue[tail][0] = (uint32_t)host_stream[line] << 16;
     queue[tail][2] = 0x01000000u | (uint32_t)letter << 16;
     tail = next;
@@ -280,6 +291,7 @@ static void output_drained(unsigned line)
     if (next == head) { fprintf(stderr, "[FEP] control queue full\n"); return; }
     output[line].waiting = false;
     memset(queue[tail], 0, sizeof queue[tail]);
+    queue_line[tail] = 0u;
     queue[tail][0] = (uint32_t)host_stream[line] << 16;
     queue[tail][4] = output[line].taken;
     tail = next;
@@ -301,8 +313,8 @@ static void control_message(const uint8_t *m)
         enabled[line] = true;
         output[line].size = (w[5] & 0xFFFFu) + 1u;
         output[line].taken = output[line].filled = 0u;
-        output[line].waiting = false;
-        output[line].prompt = 0u;
+        output[line].waiting = output[line].moved = false;
+        output[line].prompt = output[line].shown = 0u;
         queue_message((uint32_t)host_stream[line] << 16 | CODE_ENABLE, 0u);
         if (held[line].n) deliver_held(line);
         /* FTRANS enables a data stream to send one command or block (mode X'40' data, X'50' untranslated data, X'60' command): the
@@ -332,9 +344,9 @@ static void control_message(const uint8_t *m)
         }
     } else if (code == 0u && (host_stream[line] & 1u) && enabled[line]) {   /* output: "filled the buffer to here" */
         output[line].filled = w[1] % output[line].size;
-        output[line].prompt = 0u;                                    /* new output overwrites it */
+        output[line].prompt = output[line].shown = 0u;               /* new output overwrites it */
         if (w[2] != 0xFFFFFFFFu) output[line].waiting = true;        /* the trigger position; -1 = none */
-        if (output[line].filled != output[line].taken) queue_message((uint32_t)host_stream[line] << 16 | CODE_WANT, 0u);
+        if (output[line].filled != output[line].taken) want_output(line);
         output_drained(line);
     } else if (code == 0u && line >= TERM(0) && line < TERM(DEVICES) && !(line & 1u) && enabled[line + 1u]) {
         /* Input request.  The prompt is in the output buffer, from the filled position to the one in word 1.  It is
@@ -343,7 +355,8 @@ static void control_message(const uint8_t *m)
         const uint32_t n = (w[1] % output[o].size + output[o].size - output[o].filled) % output[o].size;
         if (n > 0u && n <= FRAME_MAX) {
             output[o].prompt = n;
-            if (output[o].taken == output[o].filled) queue_message((uint32_t)host_stream[o] << 16 | CODE_WANT, 0u);
+            output[o].shown = 0u;
+            if (output[o].taken == output[o].filled) want_output(o);
         }
     }
 }
@@ -571,9 +584,16 @@ uint32_t fep_from_host(int line, const uint8_t *buf, uint32_t len, bool *end)
     const uint32_t due = (output[line].filled + output[line].size - output[line].taken) % output[line].size;
     if (due == 0u && output[line].prompt) {
         if (len > output[line].prompt) len = output[line].prompt;
-        output[line].prompt = 0u;
-        if (line > (int)TERM(0) && line < (int)TERM(DEVICES) && (line & 1))
+        if (line > (int)TERM(0) && line < (int)TERM(DEVICES) && (line & 1)) {
             to_controller('O', ((unsigned)line - TERM(0)) / 2u, buf, len);
+            output[line].prompt -= len;
+            output[line].shown += len;
+            if (output[line].prompt) {              /* the rest is past the end of the buffer (or page) */
+                output[line].moved = true;
+                want_output((unsigned)line);
+            }
+        } else
+            output[line].prompt = 0u;
         return 0u;
     }
     if (len > due) len = due;
@@ -583,6 +603,7 @@ uint32_t fep_from_host(int line, const uint8_t *buf, uint32_t len, bool *end)
         fputc('\n', stderr);
     }
     output[line].taken = (output[line].taken + len) % output[line].size;
+    if (len) output[line].moved = false;            /* the mainframe's cursor is where ours is again */
     if (line == (int)FTP_OUT_CONTROL) ftp_control(buf, len);
     if (line >= (int)FTP_DATA_LINE0 && (line & 1) && (unsigned)(line - FTP_DATA_LINE0) / 2u < MAX_CALLS) ftp_data((unsigned)(line - FTP_DATA_LINE0) / 2u, buf, len);
     if (line == 3) director_output(buf, len);
@@ -591,8 +612,7 @@ uint32_t fep_from_host(int line, const uint8_t *buf, uint32_t len, bool *end)
     if (line >= (int)FTP_DATA_LINE0 && (line & 1) && output[line].taken == output[line].filled)
         *end = true;                              /* a whole command or block has gone: the sender is told (comms61s "y") */
     output_drained((unsigned)line);
-    if (output[line].taken != output[line].filled || output[line].prompt)
-        queue_message((uint32_t)host_stream[line] << 16 | CODE_WANT, 0u);
+    if (output[line].taken != output[line].filled || output[line].prompt) want_output((unsigned)line);
     return len;
 }
 
@@ -612,6 +632,14 @@ uint32_t fep_to_host(int line, uint8_t *buf, uint32_t room, bool *end)
     }
     uint32_t n = 0u;
     while (head != tail && n + MSG_BYTES <= room) {
+        /* Word 1 of a request for output says where in its circular buffer the mainframe is to read from (comms61s
+         * `transfer requested`: stream_cursor = status&X'FFFF', unchanged when the word is zero).  Its cursor only moves
+         * over bytes we take, and we take nothing of a prompt, so a prompt that ran over the end of the buffer was cut
+         * off there: "Comm" with no "and:".  Only then is a position needed, to the rest and back again afterwards;
+         * it is worked out now, not when the request was queued, so that it cannot be out of date. */
+        const unsigned o = queue_line[head];
+        if (o && output[o].moved)
+            queue[head][1] = 0x10000u | (output[o].taken + output[o].shown) % output[o].size;
         for (unsigned i = 0; i < 6u; i++) put32(buf + n + 4u * i, queue[head][i]);
         n += MSG_BYTES;
         head = (head + 1u) % QUEUE_LEN;

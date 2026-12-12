@@ -15,7 +15,7 @@ make              # builds the emulator, the compilers and a formatted system di
 make run          # boots a copy of that disc; you type the commands (Ctrl-C stops)
 make run OPS=file # or: the commands come from a file
 make test         # compiles and runs the test programs on the system
-make check        # the emulator's own unit tests (3 checks are known to fail)
+make check        # the emulator's own unit tests
 make clean        # removes everything built
 ```
 

@@ -41,6 +41,8 @@ def main():
         open(ops, 'w').write('\n'.join(['D/NEW USER TESTUS 1 16', 'D/NEW USER JOBRTS 1 16', 'D/OPEN USERS', 'D/DAY'] +
                                         [x for x in os.environ.get('SESSION_OPS', '').split(';') if x]) + '\n')
         cmd = [os.path.join(imptest.ROOT, 'tools', 'run_s.sh'), '100000000000', ops]
+        if os.environ.get('SESSION_STDIN'):     # operator lines (and '@' commands) go to the machine's stdin instead of a file
+            cmd = cmd[:2]
     machine = subprocess.Popen(cmd, stdin=subprocess.PIPE,
                                stdout=console, stderr=console, env=os.environ,
                                start_new_session=True)

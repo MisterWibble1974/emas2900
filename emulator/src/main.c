@@ -277,7 +277,13 @@ static void init_peripherals_from_config(system_t *sys) {
                 printf("[DCU/2_ERR] Multiple drive types are not supported by one DCU/2 state\n");
                 continue;
             }
-            if (dv->file[0]) {
+            controller_info_t *own_ct = NULL;
+            for (int c = 0; c < sys->device_layout.num_controllers; c++)
+                if (sys->device_layout.controllers[c].port == dv->port && sys->device_layout.controllers[c].trunk == dv->trunk) own_ct = &sys->device_layout.controllers[c];
+            if (dv->file[0] && own_ct && strcmp(own_ct->type, "dcu2") == 0) {
+                /* A disc on a DCU2 port has its own image, found by (port, stream) in scu1.c. */
+                dcu2_unit_attach(dv->port, (uint32_t)strtoul(dv->stream, NULL, 0), dv->drive_type, dv->file);
+            } else if (dv->file[0]) {
                 /* One DCU/2 unit: the command set has no unit field, so a second disc image cannot be addressed. */
                 static bool disc_image_mounted = false;
                 if (disc_image_mounted) {

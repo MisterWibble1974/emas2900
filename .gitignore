@@ -10,3 +10,5 @@ __pycache__/
 /emulator/cpu_confidence_test
 /emulator/scu1_test
 /emulator/tests/cpu_confidence_test.img
+/emulator/CR_040.txt
+/emulator/LP_030.txt

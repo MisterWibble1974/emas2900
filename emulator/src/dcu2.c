@@ -330,3 +330,42 @@ int dcu2_write_bytes(system_t *sys, uint32_t lba, uint32_t offset, const uint8_t
     if (fwrite(buf, 1, n, sys->dcu2.image_fp) != n || fflush(sys->dcu2.image_fp) != 0) return -1;
     return (int)n;
 }
+
+/* ---- Further disc units (S series) ---------------------------------------------------------------------------------
+ * sys->dcu2 models ONE drive, which the boot disc uses and which every disc command reaches whatever its port and stream.
+ * A second disc that has its own image in the config is a unit here, found by (SCU port, stream); a (port, stream) with no
+ * unit falls back to the one drive, so existing configurations behave as before. */
+#define DCU2_MAX_UNITS 8
+typedef struct { bool used; uint32_t port, strm; dcu2_drive_type_t type; FILE *fp; } dcu2_unit_t;
+static dcu2_unit_t g_units[DCU2_MAX_UNITS];
+
+static dcu2_unit_t *dcu2_unit_find(uint32_t port, uint32_t strm) {
+    for (int i = 0; i < DCU2_MAX_UNITS; i++)
+        if (g_units[i].used && g_units[i].port == port && g_units[i].strm == strm) return &g_units[i];
+    return NULL;
+}
+
+int dcu2_unit_attach(uint32_t port, uint32_t strm, dcu2_drive_type_t type, const char *path) {
+    const dcu2_drive_spec_t *spec = dcu2_get_drive_spec(type);
+    if (!spec || !path || dcu2_unit_find(port, strm)) return -1;
+    for (int i = 0; i < DCU2_MAX_UNITS; i++) {
+        if (g_units[i].used) continue;
+        FILE *f = fopen(path, "rb+");
+        if (!f) { printf("[DCU/2_ERR] Cannot open disc image '%s'\n", path); return -1; }
+        g_units[i].used = true; g_units[i].port = port; g_units[i].strm = strm; g_units[i].type = type; g_units[i].fp = f;
+        printf("[DCU/2] Unit port %u stream %u: %s, image '%s'\n", port, strm, spec->name, path);
+        return 0;
+    }
+    printf("[DCU/2_ERR] no free disc unit for '%s'\n", path);
+    return -1;
+}
+
+/* Run fn with sys->dcu2 pointing at the unit's drive: dcu2_read_bytes/dcu2_write_bytes work on sys->dcu2 only.  Returns the
+ * unit's (fp, type) swapped in, or false if (port, strm) has no unit of its own (the one drive is used). */
+bool dcu2_unit_select(system_t *sys, uint32_t port, uint32_t strm, FILE **save_fp, dcu2_drive_type_t *save_type) {
+    dcu2_unit_t *u = dcu2_unit_find(port, strm);
+    if (!u) return false;
+    *save_fp = sys->dcu2.image_fp; *save_type = sys->dcu2.drive_type;
+    sys->dcu2.image_fp = u->fp; sys->dcu2.drive_type = u->type;
+    return true;
+}

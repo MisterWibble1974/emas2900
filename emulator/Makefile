@@ -60,6 +60,8 @@ cpu_confidence_test.img: tests/cpu_confidence_test.img
 tests/cpu_confidence_test.img: tests/cpu_confidence_test.sfl tools/emas_asm.py
 	python3 -c "import sys; sys.path.insert(0,'tools'); import emas_asm; w,s,d,e=emas_asm.assemble(sys.argv[1]); sys.exit('cpu_confidence_test.sfl did not assemble: %r %r'%(d,e)) if (d or e) else open(sys.argv[2],'w').write('\n'.join(emas_asm.image_tokens(w))+'\n')" $< $@
 
+export EMAS_ROOT ?= $(abspath ..)
+
 check: $(TEST_TARGET) $(CONF_TARGET) $(CPU_CONF_TARGET) $(SCU1_TEST_TARGET) $(TARGET) cpu_confidence_test.img
 	./$(TEST_TARGET)
 	./$(SCU1_TEST_TARGET)

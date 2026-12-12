@@ -16,6 +16,7 @@
 #include <string.h>
 #include <sys/stat.h>
 
+#include "fep.h"
 #include "vme.h"
 #include "raw_tape.h"
 
@@ -8711,6 +8712,68 @@ static void test_indirect_forms_read_the_address_word(void)
     free_system(sys);
 }
 
+/* LB ((XNB+N)+B) leaves the descriptor it used in DR: imp8004's line reader goes on to use (DR+B). */
+static void test_lb_indirect_modified_leaves_the_descriptor_in_dr(void)
+{
+    system_t *sys = make_system();
+    const uint32_t CODE = 0x00006000, BASE = 0x00002000, DATA = BASE + 0x80;
+    mem_write32_phys(sys, BASE + 0, 0x28030018u);
+    mem_write32_phys(sys, BASE + 4, DATA);
+    mem_write32_phys(sys, DATA + 4, 0x1234u);
+    mem_write32_phys(sys, CODE, (((uint32_t)(OP_LB >> 1)) << 25) | (3u << 23) | (3u << 21) | (3u << 18));
+    sys->cpu->XNB = BASE; sys->cpu->B = 1u; sys->cpu->DR = 0x58000000u; sys->cpu->DR_HI = 0x40u;
+    sys->cpu->PC = CODE;
+    cpu_step(sys);
+    check_eq(sys->cpu->B, 0x1234u, "LB ((XNB+N)+B) loaded the word B selects");
+    check_eq(sys->cpu->DR, 0x28030018u, "and left the descriptor in DR");
+    check_eq(sys->cpu->DR_HI, DATA, "with its address unmodified");
+    free_system(sys);
+}
+
+/* Front end: a control message from the mainframe, and the next one queued for it (word 1, or ~0u if none). */
+static void fep_say(uint32_t w0, uint32_t w1, uint32_t w2, uint32_t w5)
+{
+    const uint32_t w[6] = { w0, w1, w2, 0u, 0u, w5 };
+    uint8_t m[24];
+    bool end;
+    for (unsigned i = 0; i < 24u; i++) m[i] = (uint8_t)(w[i / 4u] >> (8u * (3u - i % 4u)));
+    fep_from_host(FEP_CONTROL_OUT, m, sizeof m, &end);
+}
+static uint32_t fep_asked(void)
+{
+    uint8_t m[24];
+    bool end;
+    if (fep_to_host(FEP_CONTROL_IN, m, sizeof m, &end) != sizeof m) return ~0u;
+    return (uint32_t)m[4] << 24 | (uint32_t)m[5] << 16 | (uint32_t)m[6] << 8 | m[7];
+}
+
+/* A prompt that runs over the end of the mainframe's circular buffer: the rest must be asked for by position, since
+ * a prompt takes nothing and the mainframe's cursor would otherwise stay put (the terminal showed "Comm"). */
+static void test_fep_prompt_across_the_buffer_end(void)
+{
+    bool end;
+    const uint8_t text[12] = { 0 };
+    fep_say(17u << 16 | 15u, 0u, 0u, 15u);                        /* enable line 17, a 16-byte buffer */
+    fep_say(16u << 16 | 15u, 0u, 0u, 15u);
+    fep_say(16u << 16 | 13u, 0u, 0u, 0x20u);                      /* connect: the mainframe's stream numbers */
+    fep_say(17u << 16 | 13u, 0u, 0u, 0x21u);
+    while (fep_asked() != ~0u) ;
+    fep_say(17u << 16, 12u, 0xFFFFFFFFu, 0u);                     /* output filled to 12 */
+    check_eq(fep_asked(), 0u, "output is asked for with no position: the mainframe carries on");
+    check_eq(fep_from_host(17, text, 12u, &end), 12u, "and taken");
+    fep_say(16u << 16, 4u, 0u, 0u);                               /* input, with an 8-byte prompt at 12..3 */
+    check_eq(fep_asked(), 0u, "so is the prompt");
+    check_eq(fep_from_host(17, text, 4u, &end), 0u, "the part before the end takes nothing");
+    check_eq(fep_asked(), 0x10000u, "the rest is asked for from the start of the buffer");
+    fep_from_host(17, text, 4u, &end);
+    check_eq(fep_asked(), ~0u, "and then nothing more is wanted");
+    fep_say(17u << 16, 14u, 0xFFFFFFFFu, 0u);                     /* real output writes over the prompt */
+    check_eq(fep_asked(), 0x1000Cu, "output is read from where the last output ended");
+    fep_say(17u << 16 | 17u, 0u, 0u, 0u);                         /* disconnect both */
+    fep_say(16u << 16 | 17u, 0u, 0u, 0u);
+    while (fep_asked() != ~0u) ;
+}
+
 /* THE ~0u FAILURE VALUE IS SOUND, because the segment space is bounded.
  *
  * ~40 handlers use ~0u as "the operand did not resolve" and test it with
@@ -11111,6 +11174,59 @@ static void test_disc_label_read_from_the_driver_words(void)
     check_eq(mem_read8_phys(sys, DATA + 87), (uint8_t)label[87], "including the last byte");
     dcu2_shutdown(sys);
     free_system(sys);
+    unlink(image);
+}
+
+/* Commands the page-only disc image cannot honour are refused, not quietly accepted: the formatter's write home
+ * address (`X'84000300'`, form17s.imp), its read-and-skip of it (`X'24000200'`, which would otherwise wait for an
+ * operator), the labeller's `X'88002B00'` and the diagnostic track read (`X'00C03E00'`, trkread02s.imp). */
+static void test_disc_unmodelled_commands_are_refused(void)
+{
+    const char *image = "/tmp/vme_disc_refuse_test.img";
+    FILE *f = fopen(image, "wb+");
+    if (!f) { check(false, "create the refusal fixture"); return; }
+    uint8_t zeros[4096] = {0};
+    fwrite(zeros, 1, sizeof zeros, f);
+    fclose(f);
+    system_t *sys = make_system();
+    img_grant_write(sys);
+    sys->device_layout.num_controllers = 1;
+    sys->device_layout.controllers[0].port = 1; sys->device_layout.controllers[0].trunk = 1;
+    strcpy(sys->device_layout.controllers[0].type, "disc");
+    sys->device_layout.num_devices = 1;
+    sys->device_layout.devices[0].port = 1; sys->device_layout.devices[0].trunk = 1;
+    strcpy(sys->device_layout.devices[0].stream, "0");
+    strcpy(sys->device_layout.devices[0].type, "EDS100");
+    dcu2_init_with_drive(sys, DCU2_DRIVE_EDS100);
+    check(dcu2_load_image(sys, image) == 0, "mount an EDS100 for the refusals");
+
+    const uint32_t CTRL = 0x40110800u, CA0 = 0u, INI = 0x1000u, CA = 0x4000u;
+    mem_write32_phys(sys, CA0 + 0u, 0xFFFFFFFFu); mem_write32_phys(sys, CA0 + 4u, 0x04000000u);
+    mem_write32_phys(sys, CA0 + 16u, 0x32000014u); mem_write32_phys(sys, CA0 + 20u, INI);
+    mem_write32_phys(sys, INI + 8u, CA);
+    check(cpu_image_store_write(sys, CTRL, 1u), "initialise the disc trunk");
+
+    const uint32_t RCB = CA + 0x120u, LBE = CA + 0x200u, ALE = CA + 0x210u, DATA = CA + 0x300u;
+    mem_write32_phys(sys, RCB + 12u, LBE);
+    mem_write32_phys(sys, RCB + 20u, ALE);
+    mem_write32_phys(sys, RCB + 28u, 0x02001300u);     /* W7: do chain */
+    mem_write32_phys(sys, ALE + 0u, 0x58000005u);
+    mem_write32_phys(sys, ALE + 4u, DATA);
+    const uint32_t words[] = { 0x84000300u, 0x24000200u, 0x88002B00u, 0x00C03E00u };
+    for (unsigned i = 0; i < sizeof words / sizeof words[0]; i++) {
+        mem_write32_phys(sys, LBE + 0u, words[i]);
+        mem_write32_phys(sys, CA + 8u, 0u);
+        mem_write32_phys(sys, CA + 32u + 8u, 0u);      /* RESP0 consumed */
+        mem_write32_phys(sys, CA + 32u + 4u, RCB);
+        mem_write32_phys(sys, CA + 32u, 0x10000024u);
+        mem_write32_phys(sys, CA + 4u, 0x07008000u);
+        mem_write32_phys(sys, CA + 0u, 0xFFFFFFFFu);
+        check(cpu_image_store_write(sys, CTRL, 1u), "the chain is started");
+        const uint32_t resp = mem_read32_phys(sys, CA + 32u + 8u);
+        check_eq(resp, 0x00400000u, "and reports an abnormal end at the first word");
+    }
+    free_system(sys);
+    dcu2_shutdown(sys);
     unlink(image);
 }
 
@@ -13972,6 +14088,51 @@ static void test_descriptor_modifier_is_scaled_by_the_size_field(void)
     #undef GO
 }
 
+/* Order Code 5.3: `ST %B` with a 64-bit ACC stores the LEAST significant word (ACC_HI here), and non-zero bits
+ * truncated above it interrupt.  EMAS's LINTPT lost its low twelve bits while this took the other word. */
+static void test_st_b_takes_the_less_significant_word(void)
+{
+    const uint32_t CODE = 0x00007000;
+    for (int lost = 0; lost < 2; lost++) {
+        system_t *sys = make_system();
+        cpu_set_acs(sys, 2);
+        sys->cpu->ACC = lost ? 1u : 0u; sys->cpu->ACC_HI = 0xA97u; sys->cpu->B = 0x5555u;
+        sys->cpu->trap_depth = 0;
+        mem_write32_phys(sys, CODE, 0x499C0000u);   /* ST %B */
+        sys->cpu->PC = CODE;
+        cpu_step(sys);
+        if (!lost) {
+            check(sys->cpu->trap_depth == 0, "ST %B at ACS = 64 with a zero upper word takes no trap");
+            check_eq(sys->cpu->B, 0xA97u, "ST %B stores the less significant word");
+        } else {
+            check(sys->cpu->trap_depth > 0, "ST %B losing non-zero bits interrupts");
+            check_eq(sys->cpu->B, 0x5555u, "and leaves B alone");
+        }
+        free_system(sys);
+    }
+}
+
+/* SLSD at ACS = 128 is not an error: it stacks all four words (5.9, the OLD width) and leaves ACS = 64. */
+static void test_slsd_stacks_a_128_bit_accumulator(void)
+{
+    const uint32_t CODE = 0x00007000;
+    system_t *sys = make_system();
+    cpu_set_acs(sys, 3);
+    sys->cpu->ACC = 0x11112222u; sys->cpu->ACC_HI = 0x33334444u;
+    sys->cpu->ACC_Q2 = 0x55556666u; sys->cpu->ACC_Q3 = 0x77778888u;
+    sys->cpu->trap_depth = 0;
+    const uint32_t sf = sys->cpu->SF;
+    mem_write32_phys(sys, CODE, (((uint32_t)(OP_SLSD >> 1)) << 25) | (3u << 23) | 7u);
+    sys->cpu->PC = CODE;
+    cpu_step(sys);
+    check(sys->cpu->trap_depth == 0, "SLSD at ACS = 128 takes no trap");
+    check_eq(sys->cpu->SF, sf + 16u, "SLSD at ACS = 128 stacks four words");
+    check_eq(cpu_get_acs(sys), 2, "and leaves ACS at 64 bits");
+    check_eq(sys->cpu->ACC, 0u, "with the literal zero-extended into ACC");
+    check_eq(sys->cpu->ACC_HI, 7u, "and ACC_HI");
+    free_system(sys);
+}
+
 /* ACS = 128 is a program error for the fixed-point, logical, compare,
  * multiply/divide and rotate groups (Order Code 13.0, and 13.5 for multiply
  * double), and for the SL family it makes the item being stacked 128 bits.
@@ -13996,7 +14157,7 @@ static void test_acs_128_is_refused_by_the_unguarded_groups(void)
         { OP_IMY,  "IMY"  }, { OP_IMYD, "IMYD" },
         { OP_IDV,  "IDV"  }, { OP_IRDV, "IRDV" }, { OP_IMDV, "IMDV" },
         { OP_ROT,  "ROT"  },
-        { OP_SL,   "SL"   }, { OP_SLSD, "SLSD" },   /* SLSS stacks four words at ACS = 128 now */
+        { OP_SL,   "SL"   },                          /* SLSS and SLSD stack four words at ACS = 128 now */
     };
     const uint32_t CODE = 0x00007000;
     #define ENC128(code, n) ((((uint32_t)(code) >> 1) << 25 | (3u << 23)) \
@@ -14324,6 +14485,26 @@ static void test_jlk_push_fault_keeps_handler_pc(void)
     free_system(sys);
 }
 
+/* PRCL whose store faults must leave SF as it found it: the instruction is restarted from the saved state, and an SF
+ * already stepped for alignment put the link one word too high (IMP80 test RT26 compiled twice: "Address error"). */
+static void test_prcl_push_fault_saves_the_starting_sf(void)
+{
+    system_t *sys = make_system();
+    ist_plant_class(sys, INT_CLASS_VIRTUAL_STORE, 6u, 0x00002020u, (2u << PSR_ACR_SHIFT) | PSR_PRIV,
+                    0x00008000u, 0u, 0x00002040u, 0x11u, 0x22u, 0x33u);
+    mem_write32_phys(sys, mmu_translate(sys, 0), ext_word(OP_PRCL, 4, 0));
+    cpu_set_acr(sys, 5);                   /* at ring 0 this opcode is DIAG */
+    sys->cpu->SSN = 4u;
+    sys->cpu->SF = 0xFFFFFF00u;            /* an even word in segment 0x3FFF: no descriptor */
+    cpu_set_pc(sys, 0);
+    sys->cpu->trap_depth = 0;
+    cpu_step(sys);
+    check(sys->cpu->trap_depth > 0, "the unmapped PRCL push trapped");
+    check_eq(mem_read32_phys(sys, mmu_translate(sys, (5u << 18) + 16u)), 0xFFFFFF00u,
+             "the dumped SF (word 4 of segment SSN+1) is the one PRCL started with");
+    free_system(sys);
+}
+
 /* ESEX whose link read faults: no jump, no escape-exit flag, and the handler keeps its entry point. */
 static void test_esex_read_fault_keeps_handler_pc(void)
 {
@@ -14648,10 +14829,13 @@ int main(void)
     test_word_layout();
     test_psr_layout();
     test_acs_encoding();
+    test_st_b_takes_the_less_significant_word();
+    test_slsd_stacks_a_128_bit_accumulator();
     test_acs_128_is_refused_by_the_unguarded_groups();
     test_psd_93_bootstrap();
     test_psd_92_activate();
     test_jlk_push_fault_keeps_handler_pc();
+    test_prcl_push_fault_saves_the_starting_sf();
     test_esex_read_fault_keeps_handler_pc();
     test_psd_53_interrupt_steering();
     test_ist_entry_index_is_one_based();
@@ -14725,6 +14909,8 @@ test_inct_and_tdec();
     test_modd_and_the_secondary_bridge();
     test_store_to_store_family();
     test_indirect_forms_read_the_address_word();
+    test_lb_indirect_modified_leaves_the_descriptor_in_dr();
+    test_fep_prompt_across_the_buffer_end();
     test_the_failure_value_cannot_be_an_address();
     test_dr_n_modifies_dr_his_address_field();
     test_st_through_byte_descriptor_stores_one_byte();
@@ -14769,6 +14955,7 @@ test_inct_and_tdec();
     test_disc_drive_types();
     test_trunk_types_for_the_disc_pass();
     test_disc_label_read_from_the_driver_words();
+    test_disc_unmodelled_commands_are_refused();
     test_disc_status_read_starts_the_label_read();
     test_disc_page_reads_from_the_driver_words();
     test_disc_page_writes_from_the_driver_words();

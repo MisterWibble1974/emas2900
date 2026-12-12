@@ -12,7 +12,7 @@ address of the config table) set the way SEM/APF set them, and the table itself 
 """
 import importlib.util, os, re, struct, sys, tempfile
 
-VME = os.environ.get('VME_DIR', '/home/andy/vme')
+VME = os.environ.get('VME_DIR') or os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', 'emulator')
 
 def rec(f, data):
     f.write(struct.pack('<I', len(data)) + data + struct.pack('<I', len(data)))

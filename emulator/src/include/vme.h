@@ -913,7 +913,8 @@ typedef enum {
 #define INT_PRIO_CONSOLE_IO 3
 #define INT_PRIO_TIMER     4
 #define INT_PRIO_EVENT     5
-#define INT_PRIO_COUNT     6
+#define INT_PRIO_UNIT      6   /* S series DCU2 stream completion: class 14 */
+#define INT_PRIO_COUNT     7
 
 /* ============================================================================
  *  PSD 5.3.4 INTERRUPT STEERING TABLE AND THE 12 INTERRUPT CLASSES
@@ -973,7 +974,11 @@ typedef enum {
 #define INT_CLASS_EXTRACODE      10u  /* SSR_IM_EXTRACODE*/
 #define INT_CLASS_EVENT_PENDING  11u  /* SSR_IM_EP       */
 #define INT_CLASS_INSTR_COUNTER  12u  /* SSR_IM_IC       */
-#define INT_CLASS_COUNT          12u
+/* S series only: 13 Primitive and 14 Unit (sup29gs.imp IST13I/IST14I; chop22bs PINT's IST14).  Class n is masked by SSR
+ * bit n-1 as for the others (PINT unmasks the Unit class with X'1FF6', bit 13 = X'2000'). */
+#define INT_CLASS_PRIMITIVE      13u
+#define INT_CLASS_UNIT           14u
+#define INT_CLASS_COUNT          14u
 
 /* The interrupt-mask bit an interrupt class is gated by in SSR: PSD bits 20-31,
  * i.e. class n -> C bit (n-1) here.  Interrupts are MASKED when the bit is 1. */
@@ -2478,11 +2483,23 @@ uint8_t gpc_ascii_to_ebcdic(uint8_t ascii);
 /* DCU/2 */
 void dcu2_init(system_t *sys);
 int dcu2_init_with_drive(system_t *sys, dcu2_drive_type_t drive_type);
+int dcu2_unit_attach(uint32_t port, uint32_t strm, dcu2_drive_type_t type, const char *path);
+bool dcu2_unit_select(system_t *sys, uint32_t port, uint32_t strm, FILE **save_fp, dcu2_drive_type_t *save_type);
 const dcu2_drive_spec_t *dcu2_get_drive_spec(dcu2_drive_type_t drive_type);
 bool dcu2_drive_type_from_name(const char *name, dcu2_drive_type_t *drive_type);
 void dcu2_shutdown(system_t *sys);
 int dcu2_load_image(system_t *sys, const char *path);
 int dcu2_execute_command(system_t *sys, uint8_t cmd, uint32_t lba, uint32_t ram_addr);
+/* S series DCU2: image store block 1 (X'20000010' | port << 22 is EMAS's "initialise DCU" write).  scu1.c. */
+bool scu1_block1_write(system_t *sys, uint32_t n, uint32_t val);
+bool scu1_dcu2_initialised(unsigned port);
+/* S series DCU2 stream activation and its class-14 interrupt (scu1.c).  scu1_unit_call is the hardware CALL through a
+ * Unit Table entry (descriptor type E7): `ut_va` is the entry's address, `act` the activate word (2 start, 1 reserve,
+ * 5 release, 6 reset) and `tcb_va` the TCB.  *result is what the call returns in ACC: 0 accepted. */
+bool scu1_unit_call(system_t *sys, uint32_t ut_va, uint32_t act, uint32_t tcb_va, uint32_t *result);
+bool scu1_unit_peek(uint32_t *word);
+void scu1_unit_pop(void);
+bool scu1_unit_pending(void);
 void dcu2_process_pending(system_t *sys);
 int dcu2_read_bytes(system_t *sys, uint32_t lba, uint32_t offset, uint8_t *buf, uint32_t n);
 int dcu2_write_bytes(system_t *sys, uint32_t lba, uint32_t offset, const uint8_t *buf, uint32_t n);
